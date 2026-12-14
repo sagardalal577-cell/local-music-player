@@ -99,7 +99,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 
 private enum class LibraryTab(
@@ -958,7 +960,7 @@ private fun SettingsScreen(
                     val imported = withContext(Dispatchers.IO) {
                         val input = context.contentResolver.openInputStream(uri)
                             ?: throw IOException("Unable to open the selected backup file.")
-                        val json = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val json = input.use { readUtf8Limited(it, MAX_BACKUP_IMPORT_BYTES) }
                         viewModel.importLocalStatsJson(json)
                     }
                     if (imported) {
@@ -1390,6 +1392,24 @@ private fun EmptyLibraryMessage(message: String) {
     )
 }
 
+private fun readUtf8Limited(input: InputStream, maxBytes: Int): String {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    var bytesReadTotal = 0
+    while (true) {
+        val bytesRead = input.read(buffer)
+        if (bytesRead < 0) break
+        if (bytesRead == 0) continue
+        if (bytesReadTotal > maxBytes - bytesRead) {
+            throw IOException("Backup files must not exceed 5 MB.")
+        }
+        output.write(buffer, 0, bytesRead)
+        bytesReadTotal += bytesRead
+    }
+    return String(output.toByteArray(), Charsets.UTF_8)
+}
+
+private const val MAX_BACKUP_IMPORT_BYTES = 5 * 1024 * 1024
 private fun List<MusicTrack>.filterBy(search: String): List<MusicTrack> {
     if (search.isBlank()) return this
     return filter { track ->

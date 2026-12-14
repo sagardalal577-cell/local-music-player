@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
 import com.example.localmusicplayer.settings.AppSettingsStore
 
@@ -46,15 +47,19 @@ class AudioRouteBroadcastReceiver : BroadcastReceiver() {
             .setAction(PlaybackService.ACTION_AUTO_RESUME)
         try {
             context.startForegroundService(serviceIntent)
-        } catch (exception: ForegroundServiceStartNotAllowedException) {
+        } catch (exception: Exception) {
             stateStore.cancelAutoResumeRequest()
-            Log.w(TAG, "Android denied the background playback service start.", exception)
-        } catch (exception: SecurityException) {
-            stateStore.cancelAutoResumeRequest()
-            Log.e(TAG, "Missing permission to start playback from an audio-route event.", exception)
-        } catch (exception: IllegalStateException) {
-            stateStore.cancelAutoResumeRequest()
-            Log.e(TAG, "Unable to start playback from an audio-route event.", exception)
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    exception is ForegroundServiceStartNotAllowedException ->
+                    Log.w(TAG, "Android denied the background playback service start.", exception)
+                exception is SecurityException ->
+                    Log.e(TAG, "Missing permission to start playback from an audio-route event.", exception)
+                exception is IllegalStateException ->
+                    Log.e(TAG, "Unable to start playback from an audio-route event.", exception)
+                else ->
+                    Log.e(TAG, "Unexpected failure starting playback from an audio-route event.", exception)
+            }
         }
     }
 

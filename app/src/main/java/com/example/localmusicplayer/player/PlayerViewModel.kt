@@ -2,6 +2,7 @@ package com.example.localmusicplayer.player
 
 import android.app.Application
 import android.content.ComponentName
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -686,15 +687,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val image = try {
                 withContext(Dispatchers.IO) {
-                    val options = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bitmap = artworkData?.let {
-                        BitmapFactory.decodeByteArray(it, 0, it.size, options)
-                    } ?: artworkUri?.let { uri ->
-                        getApplication<Application>().contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it, null, options)
-                        }
-                    }
-                    bitmap?.asImageBitmap()
+                    decodeArtwork(artworkData, artworkUri)?.asImageBitmap()
                 }
             } catch (exception: IOException) {
                 Log.w(TAG, "Unable to load artwork for $trackUri.", exception)
@@ -712,6 +705,47 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    private fun decodeArtwork(artworkData: ByteArray?, artworkUri: Uri?): Bitmap? =
+        artworkData?.let(::decodeArtworkData)
+            ?: artworkUri?.let(::decodeArtworkUri)
+
+    private fun decodeArtworkData(data: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        return BitmapFactory.decodeByteArray(data, 0, data.size, options)
+    }
+
+    private fun decodeArtworkUri(uri: Uri): Bitmap? {
+        val context = getApplication<Application>()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsStream = context.contentResolver.openInputStream(uri) ?: return null
+        boundsStream.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
+    }
+
+    private fun artworkSampleSize(width: Int, height: Int): Int {
+        val maxDimension = maxOf(width, height)
+        if (maxDimension <= ARTWORK_TARGET_MAX_DIMENSION) return 1
+        var sampleSize = 1
+        while (maxDimension / sampleSize > ARTWORK_TARGET_MAX_DIMENSION) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 
     private fun updateAudioTrackSpec(mediaId: String?) {
@@ -827,7 +861,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val TAG = "PlayerViewModel"
-        const val MAX_CACHED_ARTWORKS = 8
+        const val MAX_CACHED_ARTWORKS = 6
+        const val ARTWORK_TARGET_MAX_DIMENSION = 512
         const val PLAYBACK_PROGRESS_INTERVAL_MS = 16L
         const val IDLE_PROGRESS_INTERVAL_MS = 250L
     }

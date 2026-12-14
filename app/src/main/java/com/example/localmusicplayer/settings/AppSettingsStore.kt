@@ -2,6 +2,7 @@ package com.example.localmusicplayer.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,8 +82,14 @@ class AppSettingsStore(context: Context) {
         replace(AppSettings())
 
     private fun loadSettings(): AppSettings {
-        val stored = preferences.getString(KEY_SETTINGS_JSON, null) ?: return AppSettings()
-        return decode(stored)
+        return try {
+            val stored = preferences.getString(KEY_SETTINGS_JSON, null) ?: return AppSettings()
+            decode(stored)
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Discarding invalid saved application settings.", exception)
+            preferences.edit().remove(KEY_SETTINGS_JSON).apply()
+            AppSettings()
+        }
     }
 
     private fun encode(settings: AppSettings): String {
@@ -207,6 +214,7 @@ class AppSettingsStore(context: Context) {
     }
 
     private companion object {
+        const val TAG = "AppSettingsStore"
         const val PREFERENCES_NAME = "app_settings"
         const val KEY_SETTINGS_JSON = "settings_json"
         const val JSON_SCHEMA_VERSION = "schemaVersion"

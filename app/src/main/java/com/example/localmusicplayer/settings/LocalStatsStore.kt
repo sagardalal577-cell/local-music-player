@@ -2,6 +2,7 @@ package com.example.localmusicplayer.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -117,8 +118,14 @@ class LocalStatsStore(context: Context) {
     }
 
     private fun loadSnapshot(): LocalStatsSnapshot {
-        val json = preferences.getString(KEY_STATS_JSON, null) ?: return LocalStatsSnapshot()
-        return decode(json)
+        return try {
+            val json = preferences.getString(KEY_STATS_JSON, null) ?: return LocalStatsSnapshot()
+            decode(json)
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Discarding invalid saved local statistics.", exception)
+            preferences.edit().remove(KEY_STATS_JSON).apply()
+            LocalStatsSnapshot()
+        }
     }
 
     private fun encode(snapshot: LocalStatsSnapshot): String {
@@ -166,6 +173,7 @@ class LocalStatsStore(context: Context) {
     }
 
     private companion object {
+        const val TAG = "LocalStatsStore"
         const val PREFERENCES_NAME = "local_track_stats"
         const val KEY_STATS_JSON = "stats_json"
         const val JSON_SCHEMA_VERSION = "schemaVersion"

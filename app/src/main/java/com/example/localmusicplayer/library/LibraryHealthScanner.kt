@@ -114,6 +114,12 @@ class LibraryHealthScanner(context: Context) {
                     LibraryHealthIssueType.CORRUPT,
                     exception.message ?: "The audio file could not be decoded.",
                 )
+            } catch (exception: SecurityException) {
+                issues += LibraryHealthIssue(
+                    track,
+                    LibraryHealthIssueType.CORRUPT,
+                    exception.message ?: "Access to the audio file was denied.",
+                )
             }
         }
 
