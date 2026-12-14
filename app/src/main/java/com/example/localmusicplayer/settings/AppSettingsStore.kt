@@ -45,7 +45,7 @@ data class AppSettings(
     val carModeAutoPlay: Boolean = false,
     val pauseOnCarDisconnect: Boolean = true,
     val autoResumeOnAudioConnect: Boolean = false,
-    val amoledBlackEnabled: Boolean = false,
+    val amoledBlackEnabled: Boolean = true,
 )
 
 class AppSettingsStore(context: Context) {

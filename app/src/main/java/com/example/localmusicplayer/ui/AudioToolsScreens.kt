@@ -160,7 +160,7 @@ private fun TrimmerScreen(
         Text(
             "Scan your local music library and select a song to trim.",
             modifier = Modifier.padding(22.dp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         return
     }
@@ -236,7 +236,7 @@ private fun TrimmerScreen(
                     Text(
                         "${track.artist}  •  ${track.folderPath.substringAfterLast('/')}",
                         maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -277,7 +277,7 @@ private fun TrimmerScreen(
         }
         Text(
             "Drag either handle for the main range; use ±0.1 s to fine tune.",
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -347,7 +347,7 @@ private fun TrimmerScreen(
                     Text(
                         trimResultUri.lastPathSegment.orEmpty(),
                         modifier = Modifier.padding(top = 5.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -368,8 +368,13 @@ private fun FineTuneControl(
     onAdjust: (Long) -> Unit,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
-        Text(formatTime(valueMs), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            formatTime(valueMs),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { onAdjust(-100L) }) { Text("−0.1s") }
             TextButton(onClick = { onAdjust(100L) }) { Text("+0.1s") }
@@ -399,7 +404,7 @@ private fun OutputFormatOption(
             Text(title, fontWeight = FontWeight.SemiBold)
             Text(
                 subtitle,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -443,14 +448,14 @@ private fun LibraryHealthScreen(
             Text(
                 "Scan audio files for duplicates, truncated data, and corrupt files. Nothing is deleted without your approval.",
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 16.dp),
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             return@Column
         }
         Text(
             "${report.scannedCount} files scanned  •  ${report.duplicateGroups.size} duplicate groups  •  ${report.issues.size} issues",
             modifier = Modifier.padding(vertical = 10.dp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium,
         )
         Row(
@@ -526,7 +531,7 @@ private fun DuplicateGroupCard(
             Text(
                 if (group.matchedByExactFrameHash) "Matched by audio-frame fingerprint"
                 else "Matched by decoded audio profile",
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.60f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall,
             )
             group.tracks.forEach { track ->
@@ -563,12 +568,12 @@ private fun DuplicateGroupCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "${track.bitrateBps / 1_000L} kbps",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall,
                             )
                             Text(
                                 formatFileSize(track.sizeBytes),
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall,
                             )
                             Text(
@@ -613,7 +618,7 @@ private fun HealthIssueCard(
                     issue.details,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

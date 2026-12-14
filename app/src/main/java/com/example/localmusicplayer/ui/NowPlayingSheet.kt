@@ -3,7 +3,11 @@ package com.example.localmusicplayer.ui
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +62,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,6 +85,7 @@ import com.example.localmusicplayer.player.AudioTrackSpec
 import com.example.localmusicplayer.player.PlayerViewModel
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,7 +99,6 @@ fun NowPlayingSheet(
     repeatMode: Int,
     positionMs: Long,
     durationMs: Long,
-    volume: Float,
     queueSongIds: List<String>,
     audioTrackSpec: AudioTrackSpec?,
     amoledBlackEnabled: Boolean,
@@ -102,7 +108,12 @@ fun NowPlayingSheet(
 ) {
     BackHandler(onBack = onDismiss)
     val context = LocalContext.current
-    val outputName by rememberAudioOutputName(context.getSystemService(AudioManager::class.java))
+    val audioManager = context.getSystemService(AudioManager::class.java)
+    val outputName by rememberAudioOutputName(audioManager)
+    val streamVolume = rememberSystemMusicVolume(audioManager)
+    val streamVolumeMax = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
     var seekValue by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableStateOf(false) }
     var showActions by remember { mutableStateOf(false) }
@@ -240,7 +251,7 @@ fun NowPlayingSheet(
                 Text(
                     text = track?.artist?.ifBlank { "Unknown singer" } ?: "Choose a song from your library",
                     modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.69f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 16.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -269,9 +280,14 @@ fun NowPlayingSheet(
                     } else {
                         positionMs
                     }
-                    Text(timeLabel(displayedPositionMs), style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        timeLabel(displayedPositionMs),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                     Text(
                         remainingLabel(durationMs, displayedPositionMs),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -324,11 +340,21 @@ fun NowPlayingSheet(
                         Icons.Filled.Headphones,
                         contentDescription = "Volume",
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Slider(
-                        value = volume.coerceIn(0f, 1f),
-                        onValueChange = viewModel::setVolume,
+                        value = streamVolume.intValue.toFloat(),
+                        onValueChange = { value ->
+                            audioManager.setStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                value.roundToInt().coerceIn(0, streamVolumeMax),
+                                0,
+                            )
+                            streamVolume.intValue =
+                                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        },
+                        valueRange = 0f..streamVolumeMax.toFloat(),
+                        steps = (streamVolumeMax - 1).coerceAtLeast(0),
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 9.dp),
@@ -347,7 +373,7 @@ fun NowPlayingSheet(
                             Icons.Filled.Shuffle,
                             contentDescription = "Shuffle",
                             tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Column(
@@ -366,7 +392,7 @@ fun NowPlayingSheet(
                         )
                         Text(
                             "Audio output",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -383,7 +409,7 @@ fun NowPlayingSheet(
                             tint = if (repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                     }
@@ -473,7 +499,7 @@ fun NowPlayingSheet(
                                 )
                                 Text(
                                     queuedTrack?.artist.orEmpty(),
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                             }
@@ -684,9 +710,31 @@ private fun TrackDetailsDialog(
 @Composable
 private fun DetailLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+@Composable
+private fun rememberSystemMusicVolume(audioManager: AudioManager): MutableIntState {
+    val context = LocalContext.current
+    val volume = remember(audioManager) {
+        mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+    DisposableEffect(audioManager, context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                volume.intValue = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }
+        }
+        context.contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI,
+            true,
+            observer,
+        )
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    return volume
 }
 
 @Composable

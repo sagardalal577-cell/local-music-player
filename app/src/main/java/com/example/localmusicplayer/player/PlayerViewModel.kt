@@ -2,6 +2,7 @@ package com.example.localmusicplayer.player
 
 import android.app.Application
 import android.content.ComponentName
+import android.graphics.BitmapFactory
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -13,6 +14,8 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -45,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.io.IOException
+import java.util.LinkedHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.UUID
@@ -83,11 +87,19 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val mutableIsPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = mutableIsPlaying.asStateFlow()
 
-    private val mutableCurrentArtworkUri = MutableStateFlow<Uri?>(null)
-    val currentArtworkUri: StateFlow<Uri?> = mutableCurrentArtworkUri.asStateFlow()
+    private val mutableCurrentArtworkTrackUri = MutableStateFlow<String?>(null)
+    val currentArtworkTrackUri: StateFlow<String?> = mutableCurrentArtworkTrackUri.asStateFlow()
 
-    private val mutableCurrentArtworkData = MutableStateFlow<ByteArray?>(null)
-    val currentArtworkData: StateFlow<ByteArray?> = mutableCurrentArtworkData.asStateFlow()
+    private val mutableCurrentArtworkBitmap = MutableStateFlow<ImageBitmap?>(null)
+    val currentArtworkBitmap: StateFlow<ImageBitmap?> = mutableCurrentArtworkBitmap.asStateFlow()
+
+    private val artworkCache = object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+            size > MAX_CACHED_ARTWORKS
+    }
+    private val pendingArtworkUris = mutableSetOf<String>()
+    private var lastArtworkData: ByteArray? = null
+    private var lastArtworkUri: Uri? = null
 
     private val mutablePositionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = mutablePositionMs.asStateFlow()
@@ -653,8 +665,53 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun updateCurrentMediaItem(mediaItem: MediaItem?) {
         mutableCurrentTrackId.value = mediaItem?.mediaId?.takeIf(String::isNotBlank)
-        mutableCurrentArtworkUri.value = mediaItem?.mediaMetadata?.artworkUri
-        mutableCurrentArtworkData.value = mediaItem?.mediaMetadata?.artworkData
+        val artworkUri = mediaItem?.mediaMetadata?.artworkUri
+        val artworkData = mediaItem?.mediaMetadata?.artworkData
+        val trackUri = mediaItem?.localConfiguration?.uri?.toString()
+            ?: mediaItem?.mediaId?.takeIf(String::isNotBlank)
+        val sourceChanged = artworkData !== lastArtworkData || artworkUri != lastArtworkUri
+        if (trackUri != mutableCurrentArtworkTrackUri.value || sourceChanged) {
+            mutableCurrentArtworkTrackUri.value = trackUri
+            lastArtworkData = artworkData
+            lastArtworkUri = artworkUri
+            mutableCurrentArtworkBitmap.value = trackUri?.let(artworkCache::get)
+            if (trackUri != null && mutableCurrentArtworkBitmap.value == null) {
+                loadArtwork(trackUri, artworkUri, artworkData)
+            }
+        }
+    }
+
+    private fun loadArtwork(trackUri: String, artworkUri: Uri?, artworkData: ByteArray?) {
+        if (!pendingArtworkUris.add(trackUri)) return
+        viewModelScope.launch {
+            val image = try {
+                withContext(Dispatchers.IO) {
+                    val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    val bitmap = artworkData?.let {
+                        BitmapFactory.decodeByteArray(it, 0, it.size, options)
+                    } ?: artworkUri?.let { uri ->
+                        getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, options)
+                        }
+                    }
+                    bitmap?.asImageBitmap()
+                }
+            } catch (exception: IOException) {
+                Log.w(TAG, "Unable to load artwork for $trackUri.", exception)
+                null
+            } catch (exception: SecurityException) {
+                Log.w(TAG, "Artwork access was denied for $trackUri.", exception)
+                null
+            } finally {
+                pendingArtworkUris.remove(trackUri)
+            }
+            if (image != null) {
+                artworkCache[trackUri] = image
+                if (mutableCurrentArtworkTrackUri.value == trackUri) {
+                    mutableCurrentArtworkBitmap.value = image
+                }
+            }
+        }
     }
 
     private fun updateAudioTrackSpec(mediaId: String?) {
@@ -770,6 +827,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private companion object {
         const val TAG = "PlayerViewModel"
+        const val MAX_CACHED_ARTWORKS = 8
         const val PLAYBACK_PROGRESS_INTERVAL_MS = 16L
         const val IDLE_PROGRESS_INTERVAL_MS = 250L
     }

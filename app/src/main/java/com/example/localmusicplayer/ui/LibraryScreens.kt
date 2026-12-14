@@ -128,23 +128,21 @@ fun LibraryScreens(viewModel: PlayerViewModel) {
     val playlists by viewModel.playlists.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val currentTrackId by viewModel.currentTrackId.collectAsState()
-    val currentArtworkUri by viewModel.currentArtworkUri.collectAsState()
-    val currentArtworkData by viewModel.currentArtworkData.collectAsState()
+    val currentArtworkTrackUri by viewModel.currentArtworkTrackUri.collectAsState()
+    val currentArtworkBitmap by viewModel.currentArtworkBitmap.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val shuffleEnabled by viewModel.shuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
     val positionMs by viewModel.positionMs.collectAsState()
     val durationMs by viewModel.durationMs.collectAsState()
-    val volume by viewModel.volume.collectAsState()
     val queueSongIds by viewModel.queueSongIds.collectAsState()
     val audioTrackSpec by viewModel.audioTrackSpec.collectAsState()
     val localStats by viewModel.localStats.collectAsState()
     val error by viewModel.error.collectAsState()
 
     LiquidGlassTheme(
-        amoledBlackEnabled = settings.amoledBlackEnabled,
-        artworkUri = currentArtworkUri,
-        artworkData = currentArtworkData,
+        artworkTrackUri = currentArtworkTrackUri,
+        artworkBitmap = currentArtworkBitmap,
     ) {
         LibraryContent(
             viewModel = viewModel,
@@ -157,7 +155,6 @@ fun LibraryScreens(viewModel: PlayerViewModel) {
             repeatMode = repeatMode,
             positionMs = positionMs,
             durationMs = durationMs,
-            volume = volume,
             queueSongIds = queueSongIds,
             audioTrackSpec = audioTrackSpec,
             favoriteIds = localStats.favoriteSongIds,
@@ -180,7 +177,6 @@ private fun LibraryContent(
     repeatMode: Int,
     positionMs: Long,
     durationMs: Long,
-    volume: Float,
     queueSongIds: List<String>,
     audioTrackSpec: com.example.localmusicplayer.player.AudioTrackSpec?,
     favoriteIds: Set<String>,
@@ -364,7 +360,6 @@ private fun LibraryContent(
                 repeatMode = repeatMode,
                 positionMs = positionMs,
                 durationMs = durationMs,
-                volume = volume,
                 queueSongIds = queueSongIds,
                 audioTrackSpec = audioTrackSpec,
                 amoledBlackEnabled = settings.amoledBlackEnabled,
@@ -457,6 +452,7 @@ private fun Header(
             )
             Text(
                 text = selectedTab.title,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -465,25 +461,27 @@ private fun Header(
             Icon(Icons.Filled.Refresh, contentDescription = "Refresh library")
         }
     }
-    OutlinedTextField(
-        value = searchText,
-        onValueChange = onSearchTextChange,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        placeholder = { Text("Search this device") },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-        trailingIcon = {
-            if (searchText.isNotEmpty()) {
-                IconButton(onClick = { onSearchTextChange("") }) {
-                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+    if (selectedTab != LibraryTab.SETTINGS) {
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = onSearchTextChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            placeholder = { Text("Search this device") },
+            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchText.isNotEmpty()) {
+                    IconButton(onClick = { onSearchTextChange("") }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                    }
                 }
-            }
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(20.dp),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-    )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(20.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        )
+    }
 }
 
 @Composable
@@ -642,7 +640,7 @@ private fun SongRow(
                     .joinToString(" • ")
                     .ifBlank { "Unknown artist" },
                 maxLines = 1,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(
@@ -660,7 +658,7 @@ private fun SongRow(
                 imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                 contentDescription = if (isFavorite) "Remove favorite" else "Add favorite",
                 tint = if (isFavorite) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.64f),
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onMore) {
@@ -673,7 +671,7 @@ private fun SongRow(
 private fun FormatBadge(label: String) {
     Text(
         text = label,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 10.sp,
         lineHeight = 12.sp,
         modifier = Modifier
@@ -725,7 +723,7 @@ private fun SingersScreen(
                         Text(singer, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -795,7 +793,7 @@ private fun FoldersScreen(
                             Text(folder.substringAfterLast('/'), fontWeight = FontWeight.Medium)
                             Text(
                                 "${songs.size} ${if (songs.size == 1) "song" else "songs"}",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -861,7 +859,11 @@ private fun PlaylistsScreen(
                 .padding(horizontal = 20.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Your playlists", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            Text(
+                "Your playlists",
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Button(onClick = onCreate) {
                 Icon(Icons.Filled.Add, contentDescription = null)
                 Text("New")
@@ -893,7 +895,7 @@ private fun PlaylistsScreen(
                             Text(playlist.name, fontWeight = FontWeight.Medium)
                             Text(
                                 "${playlist.songIds.size} ${if (playlist.songIds.size == 1) "song" else "songs"}",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -1122,7 +1124,7 @@ private fun SettingToggleCard(
                 Text(title, fontWeight = FontWeight.SemiBold)
                 Text(
                     subtitle,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.66f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -1173,7 +1175,7 @@ private fun MiniPlayer(
                 Text(
                     track?.artist?.ifBlank { "Local music" } ?: "Choose a song from your library",
                     maxLines = 1,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -1235,13 +1237,13 @@ private fun FloatingNavigationBar(
                     imageVector = tab.icon,
                     contentDescription = tab.title,
                     tint = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(19.dp),
                 )
                 Text(
                     tab.title,
                     color = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 9.sp,
                     lineHeight = 11.sp,
                 )
@@ -1381,7 +1383,7 @@ private fun AddTrackToPlaylistDialog(
 private fun EmptyLibraryMessage(message: String) {
     Text(
         text = message,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 28.dp),
