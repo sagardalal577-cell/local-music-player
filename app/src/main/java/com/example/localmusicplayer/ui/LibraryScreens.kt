@@ -446,7 +446,7 @@ private fun Header(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = "LOCAL MUSIC",
+                text = "MUSIC PLAYER",
                 color = MaterialTheme.colorScheme.primary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
