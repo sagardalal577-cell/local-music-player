@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+const val DEFAULT_WELCOME_MESSAGE = "Welcome Sagar • Have a good music"
+
 data class AppSettings(
     val crossfadeDurationMs: Int = 0,
     val playbackSpeed: Float = 1f,
@@ -47,6 +49,8 @@ data class AppSettings(
     val pauseOnCarDisconnect: Boolean = true,
     val autoResumeOnAudioConnect: Boolean = false,
     val amoledBlackEnabled: Boolean = true,
+    val showWelcomeBanner: Boolean = true,
+    val welcomeMessage: String = DEFAULT_WELCOME_MESSAGE,
 )
 
 class AppSettingsStore(context: Context) {
@@ -135,6 +139,8 @@ class AppSettingsStore(context: Context) {
             .put(KEY_PAUSE_ON_CAR_DISCONNECT, settings.pauseOnCarDisconnect)
             .put(KEY_AUTO_RESUME_ON_AUDIO_CONNECT, settings.autoResumeOnAudioConnect)
             .put(KEY_AMOLED_BLACK_ENABLED, settings.amoledBlackEnabled)
+            .put(KEY_SHOW_WELCOME_BANNER, settings.showWelcomeBanner)
+            .put(KEY_WELCOME_MESSAGE, settings.welcomeMessage)
             .toString()
     }
 
@@ -197,6 +203,8 @@ class AppSettingsStore(context: Context) {
                 false
             },
             amoledBlackEnabled = objectValue.getBoolean(KEY_AMOLED_BLACK_ENABLED),
+            showWelcomeBanner = objectValue.optBoolean(KEY_SHOW_WELCOME_BANNER, true),
+            welcomeMessage = objectValue.optString(KEY_WELCOME_MESSAGE, DEFAULT_WELCOME_MESSAGE),
         ).also(::validate)
     }
 
@@ -260,6 +268,8 @@ class AppSettingsStore(context: Context) {
         const val KEY_PAUSE_ON_CAR_DISCONNECT = "pauseOnCarDisconnect"
         const val KEY_AUTO_RESUME_ON_AUDIO_CONNECT = "autoResumeOnAudioConnect"
         const val KEY_AMOLED_BLACK_ENABLED = "amoledBlackEnabled"
+        const val KEY_SHOW_WELCOME_BANNER = "showWelcomeBanner"
+        const val KEY_WELCOME_MESSAGE = "welcomeMessage"
 
         const val MIN_SCHEMA_VERSION = 1
         const val SCHEMA_VERSION = 2

@@ -89,13 +89,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.localmusicplayer.library.LocalPlaylist
 import com.example.localmusicplayer.library.MusicTrack
 import com.example.localmusicplayer.player.PlayerViewModel
 import com.example.localmusicplayer.settings.AppSettings
+import com.example.localmusicplayer.settings.DEFAULT_WELCOME_MESSAGE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -195,6 +198,8 @@ private fun LibraryContent(
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var mergeSinger by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
+    var showWelcomeMessageDialog by rememberSaveable { mutableStateOf(false) }
+    var welcomeMessageDraft by rememberSaveable { mutableStateOf(settings.welcomeMessage) }
     var nowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
     var audioToolsPage by rememberSaveable { mutableStateOf<AudioToolsPage?>(null) }
     var selectedToolTrack by remember { mutableStateOf<MusicTrack?>(null) }
@@ -222,6 +227,11 @@ private fun LibraryContent(
         }
     }
 
+    fun openWelcomeMessageDialog() {
+        welcomeMessageDraft = settings.welcomeMessage
+        showWelcomeMessageDialog = true
+    }
+
     Box(Modifier.fillMaxSize()) {
         LiquidGlassBackdrop(
             amoledBlackEnabled = settings.amoledBlackEnabled,
@@ -240,6 +250,11 @@ private fun LibraryContent(
                 onRefresh = viewModel::refreshLibrary,
                 searchText = searchText,
                 onSearchTextChange = { searchText = it },
+                settings = settings,
+                onEditWelcomeMessage = ::openWelcomeMessageDialog,
+                onDismissWelcomeBanner = {
+                    viewModel.updateSettings { it.copy(showWelcomeBanner = false) }
+                },
             )
             if (error != null) {
                 Text(
@@ -307,6 +322,7 @@ private fun LibraryContent(
                         LibraryTab.SETTINGS -> SettingsScreen(
                             settings = settings,
                             onUpdate = viewModel::updateSettings,
+                            onEditWelcomeMessage = ::openWelcomeMessageDialog,
                             viewModel = viewModel,
                             onOpenTrimmer = {
                                 selectedToolTrack = tracks.firstOrNull { it.id == currentTrackId } ?: tracks.firstOrNull()
@@ -427,6 +443,47 @@ private fun LibraryContent(
             },
         )
     }
+    if (showWelcomeMessageDialog) {
+        AlertDialog(
+            onDismissRequest = { showWelcomeMessageDialog = false },
+            containerColor = Color.Black,
+            title = { Text("Welcome message") },
+            text = {
+                OutlinedTextField(
+                    value = welcomeMessageDraft,
+                    onValueChange = { welcomeMessageDraft = it },
+                    label = { Text("Message") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                )
+            },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { welcomeMessageDraft = DEFAULT_WELCOME_MESSAGE }) {
+                        Text("Reset")
+                    }
+                    TextButton(
+                        onClick = {
+                            if (
+                                viewModel.updateSettings {
+                                    it.copy(welcomeMessage = welcomeMessageDraft)
+                                }
+                            ) {
+                                showWelcomeMessageDialog = false
+                            }
+                        },
+                    ) {
+                        Text("Save")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWelcomeMessageDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -435,6 +492,9 @@ private fun Header(
     onRefresh: () -> Unit,
     searchText: String,
     onSearchTextChange: (String) -> Unit,
+    settings: AppSettings,
+    onEditWelcomeMessage: () -> Unit,
+    onDismissWelcomeBanner: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -461,6 +521,13 @@ private fun Header(
             Icon(Icons.Filled.Refresh, contentDescription = "Refresh library")
         }
     }
+    if (selectedTab == LibraryTab.SONGS && settings.showWelcomeBanner) {
+        WelcomeMessageBanner(
+            message = settings.welcomeMessage,
+            onEdit = onEditWelcomeMessage,
+            onDismiss = onDismissWelcomeBanner,
+        )
+    }
     if (selectedTab != LibraryTab.SETTINGS) {
         OutlinedTextField(
             value = searchText,
@@ -481,6 +548,53 @@ private fun Header(
             shape = RoundedCornerShape(20.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         )
+    }
+}
+
+@Composable
+private fun WelcomeMessageBanner(
+    message: String,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp)
+            .clip(CircleShape)
+            .background(Color.Black)
+            .border(1.dp, Color(0x2EFFFFFF), CircleShape)
+            .padding(start = 13.dp, top = 8.dp, bottom = 8.dp, end = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.MusicNote,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = message,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onEdit)
+                .padding(start = 9.dp),
+        )
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss, role = Role.Button),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.Close,
+                contentDescription = "Dismiss welcome message",
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -935,6 +1049,7 @@ private fun PlaylistsScreen(
 private fun SettingsScreen(
     settings: AppSettings,
     onUpdate: ((AppSettings) -> AppSettings) -> Boolean,
+    onEditWelcomeMessage: () -> Unit,
     viewModel: PlayerViewModel,
     onOpenTrimmer: () -> Unit,
     onOpenHealth: () -> Unit,
@@ -1014,6 +1129,41 @@ private fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        Text(
+            "Appearance & General",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+        )
+        SettingToggleCard(
+            title = "Show welcome message",
+            subtitle = "Show a compact greeting above the Songs search bar.",
+            checked = settings.showWelcomeBanner,
+            onCheckedChange = { enabled ->
+                onUpdate { it.copy(showWelcomeBanner = enabled) }
+            },
+        )
+        LiquidGlassCard(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onEditWelcomeMessage)
+                    .padding(horizontal = 15.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Welcome message", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        settings.welcomeMessage,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+        }
         LiquidGlassCard(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1140,6 +1290,16 @@ private fun SettingsScreen(
         ) {
             Text("Duplicates & Corrupt Scanner")
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Created by Mahakal",
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 20.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }
 

@@ -62,10 +62,10 @@ data class AudioTrackSpec(
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
     private val artistGrouper = ArtistGrouper(application)
     private val repository = MusicRepository(application, artistGrouper)
+    private val settingsStore = AppSettingsStore(application)
     private val statsStore = LocalStatsStore(application)
     private val healthScanner = LibraryHealthScanner(application)
     private val audioTrimmer = AudioTrimmer(application)
-    private val settingsStore = AppSettingsStore(application)
     private val playbackStateStore = PlaybackStateStore(application)
 
     private val mutableTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
@@ -454,10 +454,17 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             else refreshLibrary()
         }
 
-    fun exportLocalStatsJson(): String = statsStore.exportJson()
+    fun exportLocalStatsJson(): String = statsStore.exportJson(settingsStore.settings.value)
 
     fun importLocalStatsJson(json: String): Boolean =
-        statsStore.importJson(json).also { imported ->
+        statsStore.importJson(json) { showWelcomeBanner, welcomeMessage ->
+            settingsStore.update {
+                it.copy(
+                    showWelcomeBanner = showWelcomeBanner,
+                    welcomeMessage = welcomeMessage,
+                )
+            }
+        }.also { imported ->
             if (!imported) reportError("Unable to save imported local statistics.")
         }
 

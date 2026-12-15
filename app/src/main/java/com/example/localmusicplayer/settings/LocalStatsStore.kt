@@ -91,12 +91,18 @@ class LocalStatsStore(context: Context) {
     fun favorites(): List<String> =
         mutableStats.value.favoriteSongIds.sorted()
 
-    fun exportJson(): String =
-        encode(mutableStats.value)
+    fun exportJson(settings: AppSettings): String =
+        encode(mutableStats.value, settings.showWelcomeBanner, settings.welcomeMessage)
 
     @Synchronized
-    fun importJson(json: String): Boolean =
-        replace(decode(json))
+    fun importJson(
+        json: String,
+        restoreWelcomeSettings: (Boolean, String) -> Boolean,
+    ): Boolean {
+        val backup = decode(json)
+        if (!replace(backup.snapshot)) return false
+        return restoreWelcomeSettings(backup.showWelcomeBanner, backup.welcomeMessage)
+    }
 
     @Synchronized
     fun clear(): Boolean =
@@ -120,7 +126,7 @@ class LocalStatsStore(context: Context) {
     private fun loadSnapshot(): LocalStatsSnapshot {
         return try {
             val json = preferences.getString(KEY_STATS_JSON, null) ?: return LocalStatsSnapshot()
-            decode(json)
+            decode(json).snapshot
         } catch (exception: Exception) {
             Log.w(TAG, "Discarding invalid saved local statistics.", exception)
             preferences.edit().remove(KEY_STATS_JSON).apply()
@@ -128,7 +134,11 @@ class LocalStatsStore(context: Context) {
         }
     }
 
-    private fun encode(snapshot: LocalStatsSnapshot): String {
+    private fun encode(
+        snapshot: LocalStatsSnapshot,
+        showWelcomeBanner: Boolean = true,
+        welcomeMessage: String = DEFAULT_WELCOME_MESSAGE,
+    ): String {
         validate(snapshot)
         val favorites = JSONArray()
         snapshot.favoriteSongIds.sorted().forEach(favorites::put)
@@ -143,10 +153,12 @@ class LocalStatsStore(context: Context) {
             .put(JSON_FAVORITES, favorites)
             .put(JSON_PLAY_COUNTS, counts)
             .put(JSON_RECENT_TIMESTAMPS, recent)
+            .put(JSON_SHOW_WELCOME_BANNER, showWelcomeBanner)
+            .put(JSON_WELCOME_MESSAGE, welcomeMessage)
             .toString()
     }
 
-    private fun decode(json: String): LocalStatsSnapshot {
+    private fun decode(json: String): LocalStatsBackup {
         val objectValue = JSONObject(json)
         require(objectValue.getInt(JSON_SCHEMA_VERSION) == SCHEMA_VERSION) {
             "Unsupported local statistics backup version."
@@ -161,7 +173,12 @@ class LocalStatsStore(context: Context) {
         val counts = countsJson.keys().asSequence().associateWith(countsJson::getLong)
         val recentJson = objectValue.getJSONObject(JSON_RECENT_TIMESTAMPS)
         val recent = recentJson.keys().asSequence().associateWith(recentJson::getLong)
-        return LocalStatsSnapshot(favorites, counts, recent).also(::validate)
+        val snapshot = LocalStatsSnapshot(favorites, counts, recent).also(::validate)
+        return LocalStatsBackup(
+            snapshot = snapshot,
+            showWelcomeBanner = objectValue.optBoolean(JSON_SHOW_WELCOME_BANNER, true),
+            welcomeMessage = objectValue.optString(JSON_WELCOME_MESSAGE, DEFAULT_WELCOME_MESSAGE),
+        )
     }
 
     private fun validate(snapshot: LocalStatsSnapshot) {
@@ -180,7 +197,15 @@ class LocalStatsStore(context: Context) {
         const val JSON_FAVORITES = "favorites"
         const val JSON_PLAY_COUNTS = "playCounts"
         const val JSON_RECENT_TIMESTAMPS = "lastPlayedAtMs"
+        const val JSON_SHOW_WELCOME_BANNER = "showWelcomeBanner"
+        const val JSON_WELCOME_MESSAGE = "welcomeMessage"
         const val SCHEMA_VERSION = 1
         const val DEFAULT_LIST_LIMIT = 50
     }
+
+    private data class LocalStatsBackup(
+        val snapshot: LocalStatsSnapshot,
+        val showWelcomeBanner: Boolean,
+        val welcomeMessage: String,
+    )
 }
