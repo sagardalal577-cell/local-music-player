@@ -121,7 +121,7 @@ class LocalStatsStore(context: Context) {
         return try {
             val json = preferences.getString(KEY_STATS_JSON, null) ?: return LocalStatsSnapshot()
             decode(json)
-        } catch (exception: RuntimeException) {
+        } catch (exception: Exception) {
             Log.w(TAG, "Discarding invalid saved local statistics.", exception)
             preferences.edit().remove(KEY_STATS_JSON).apply()
             LocalStatsSnapshot()

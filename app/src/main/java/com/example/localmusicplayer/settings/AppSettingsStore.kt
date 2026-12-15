@@ -85,7 +85,7 @@ class AppSettingsStore(context: Context) {
         return try {
             val stored = preferences.getString(KEY_SETTINGS_JSON, null) ?: return AppSettings()
             decode(stored)
-        } catch (exception: RuntimeException) {
+        } catch (exception: Exception) {
             Log.w(TAG, "Discarding invalid saved application settings.", exception)
             preferences.edit().remove(KEY_SETTINGS_JSON).apply()
             AppSettings()
@@ -156,7 +156,8 @@ class AppSettingsStore(context: Context) {
 
         return AppSettings(
             crossfadeDurationMs = objectValue.getInt(KEY_CROSSFADE_DURATION_MS),
-            playbackSpeed = objectValue.getDouble(KEY_PLAYBACK_SPEED).toFloat(),
+            playbackSpeed = objectValue.getDouble(KEY_PLAYBACK_SPEED).toFloat()
+                .coerceIn(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED),
             skipSilenceEnabled = objectValue.getBoolean(KEY_SKIP_SILENCE_ENABLED),
             loudnessEnhancerEnabled = objectValue.getBoolean(KEY_LOUDNESS_ENHANCER_ENABLED),
             softFadeInEnabled = objectValue.getBoolean(KEY_SOFT_FADE_IN_ENABLED),
@@ -201,7 +202,10 @@ class AppSettingsStore(context: Context) {
 
     private fun validate(settings: AppSettings) {
         require(settings.crossfadeDurationMs in 0..5_000)
-        require(settings.playbackSpeed.isFinite() && settings.playbackSpeed in 0.8f..1.5f)
+        require(
+            settings.playbackSpeed.isFinite() &&
+                settings.playbackSpeed in MIN_PLAYBACK_SPEED..MAX_PLAYBACK_SPEED,
+        )
         require(settings.minimumTrackDurationMs >= 0L)
         require(settings.minimumTrackSizeBytes >= 0L)
         require(settings.hiddenFolders.none(String::isBlank))
@@ -259,6 +263,8 @@ class AppSettingsStore(context: Context) {
 
         const val MIN_SCHEMA_VERSION = 1
         const val SCHEMA_VERSION = 2
+        const val MIN_PLAYBACK_SPEED = 1f
+        const val MAX_PLAYBACK_SPEED = 2f
         val LIBRARY_SORT_ORDERS = setOf("title", "artist", "album", "dateAdded", "duration")
         val TRIM_FORMATS = setOf("m4a_aac", "mp3")
     }

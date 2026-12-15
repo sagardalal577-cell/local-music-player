@@ -134,12 +134,14 @@ fun NowPlayingSheet(
 
     Box(Modifier.fillMaxSize()) {
         LiquidGlassBackdrop(amoledBlackEnabled, Modifier.fillMaxSize())
-        LiquidGlassArtworkImage(
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(36.dp),
-            contentDescription = null,
-        )
+        if (!amoledBlackEnabled) {
+            LiquidGlassArtworkImage(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(36.dp),
+                contentDescription = null,
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()

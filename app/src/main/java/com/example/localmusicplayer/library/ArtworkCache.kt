@@ -105,7 +105,11 @@ object ArtworkCache {
         } catch (_: RuntimeException) {
             null
         } finally {
-            retriever.release()
+            try {
+                retriever.release()
+            } catch (exception: RuntimeException) {
+                android.util.Log.w(TAG, "Unable to release metadata retriever for $uri.", exception)
+            }
         }
     }
 
@@ -181,29 +185,40 @@ object ArtworkCache {
     }
 
     private fun decodeBytes(bytes: ByteArray, maxDimension: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                ?.fitWithin(maxDimension)
+        } catch (exception: RuntimeException) {
+            android.util.Log.w(TAG, "Ignoring invalid embedded artwork.", exception)
+            null
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            ?.fitWithin(maxDimension)
     }
 
     private fun decodeFile(file: File, maxDimension: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+            }
+            BitmapFactory.decodeFile(file.path, options)?.fitWithin(maxDimension)
+        } catch (exception: RuntimeException) {
+            android.util.Log.w(TAG, "Ignoring invalid folder artwork at ${file.path}.", exception)
+            null
         }
-        return BitmapFactory.decodeFile(file.path, options)?.fitWithin(maxDimension)
     }
 
     private fun sampleSize(width: Int, height: Int, maxDimension: Int): Int {
         var sampleSize = 1
         while (width / sampleSize > maxDimension || height / sampleSize > maxDimension) {
+            if (sampleSize > Int.MAX_VALUE / 2) return sampleSize
             sampleSize *= 2
         }
         return sampleSize

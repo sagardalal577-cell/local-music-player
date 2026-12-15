@@ -139,6 +139,9 @@ class PlaybackService : MediaSessionService() {
             }
             resetSilenceBoost()
             applyPlaybackSpeed(savedPlaybackSpeed)
+            if (currentAudioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                attachLoudnessEnhancer(currentAudioSessionId)
+            }
             preloadQueueArtwork()
             savePlaybackState()
             MusicWidgetProvider.refresh(this@PlaybackService, player)
@@ -233,7 +236,10 @@ class PlaybackService : MediaSessionService() {
         audioDeviceCallback = object : AudioDeviceCallback() {
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
                 if (removedDevices.none(::isResumeCapableOutput)) return
+                if (hasResumeCapableOutput()) return
 
+                pendingAutoResume?.let(mainHandler::removeCallbacks)
+                pendingAutoResume = null
                 val wasPlaying = player.isPlaying || player.playWhenReady
                 val shouldResume = wasPlaying &&
                     settingsStore.settings.value.autoResumeOnAudioConnect
@@ -249,7 +255,7 @@ class PlaybackService : MediaSessionService() {
                 if (
                     settingsStore.settings.value.autoResumeOnAudioConnect &&
                     player.mediaItemCount > 0 &&
-                    player.playbackState != Player.STATE_IDLE
+                    player.playbackState != Player.STATE_ENDED
                 ) {
                     scheduleAutoResume()
                 } else if (!stateStore.setRouteResumePending(false)) {
@@ -333,7 +339,7 @@ class PlaybackService : MediaSessionService() {
 
     fun setPlaybackSpeed(speed: Float) {
         require(speed in MIN_PLAYBACK_SPEED..MAX_PLAYBACK_SPEED) {
-            "Playback speed must be between 0.8x and 1.5x."
+            "Playback speed must be between 1.0x and 2.0x."
         }
         savedPlaybackSpeed = speed
         runOnPlayerThread {
@@ -610,12 +616,18 @@ class PlaybackService : MediaSessionService() {
         loudnessEnhancer = null
         if (!loudnessEnhancerEnabled || audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
 
-        try {
-            loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
-                setTargetGain(800)
-                setEnabled(true)
-            }
+        val enhancer = try {
+            LoudnessEnhancer(audioSessionId)
         } catch (exception: RuntimeException) {
+            Log.e(TAG, "Unable to enable LoudnessEnhancer.", exception)
+            return
+        }
+        try {
+            enhancer.setTargetGain(800)
+            enhancer.enabled = true
+            loudnessEnhancer = enhancer
+        } catch (exception: RuntimeException) {
+            enhancer.release()
             Log.e(TAG, "Unable to enable LoudnessEnhancer.", exception)
         }
     }
@@ -642,10 +654,20 @@ class PlaybackService : MediaSessionService() {
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            try {
-                silenceVisualizer = Visualizer(audioSessionId).apply {
-                    captureSize = Visualizer.getCaptureSizeRange()[1]
-                    setDataCaptureListener(
+            val visualizer = try {
+                Visualizer(audioSessionId)
+            } catch (exception: RuntimeException) {
+                Log.e(
+                    TAG,
+                    "Unable to enable silence analysis; using native silence skipping.",
+                    exception,
+                )
+                null
+            }
+            if (visualizer != null) {
+                try {
+                    visualizer.captureSize = Visualizer.getCaptureSizeRange()[1]
+                    visualizer.setDataCaptureListener(
                         object : Visualizer.OnDataCaptureListener {
                             override fun onWaveFormDataCapture(
                                 visualizer: Visualizer,
@@ -665,16 +687,16 @@ class PlaybackService : MediaSessionService() {
                         true,
                         false,
                     )
-                    enabled = true
+                    visualizer.enabled = true
+                    silenceVisualizer = visualizer
+                } catch (exception: RuntimeException) {
+                    visualizer.release()
+                    Log.e(
+                        TAG,
+                        "Unable to enable silence analysis; using native silence skipping.",
+                        exception,
+                    )
                 }
-            } catch (exception: RuntimeException) {
-                Log.e(
-                    TAG,
-                    "Unable to enable silence analysis; using native silence skipping.",
-                    exception,
-                )
-                silenceVisualizer?.release()
-                silenceVisualizer = null
             }
         }
 
@@ -756,7 +778,8 @@ class PlaybackService : MediaSessionService() {
             if (
                 settingsStore.settings.value.autoResumeOnAudioConnect &&
                 player.mediaItemCount > 0 &&
-                player.playbackState != Player.STATE_IDLE &&
+                player.playbackState != Player.STATE_ENDED &&
+                hasResumeCapableOutput() &&
                 !player.isPlaying
             ) {
                 player.play()
@@ -777,6 +800,9 @@ class PlaybackService : MediaSessionService() {
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> true
             else -> false
         }
+
+    private fun hasResumeCapableOutput(): Boolean =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any(::isResumeCapableOutput)
 
     private fun runOnPlayerThread(action: () -> Unit) {
         check(::player.isInitialized) { "PlaybackService has not been created." }
@@ -861,7 +887,7 @@ class PlaybackService : MediaSessionService() {
         private const val SKIP_SILENCE_SPEED = 2.5f
         private const val RESUME_FADE_DURATION_MS = 1_500L
         private const val HANDOFF_FADE_DURATION_MS = 250L
-        private const val MIN_PLAYBACK_SPEED = 0.8f
-        private const val MAX_PLAYBACK_SPEED = 1.5f
+        private const val MIN_PLAYBACK_SPEED = 1f
+        private const val MAX_PLAYBACK_SPEED = 2f
     }
 }

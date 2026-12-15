@@ -606,7 +606,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         } catch (exception: RuntimeException) {
             Log.w(TAG, "Unable to read embedded metadata for $uri.", exception)
         } finally {
-            retriever.release()
+            try {
+                retriever.release()
+            } catch (exception: RuntimeException) {
+                Log.w(TAG, "Unable to release metadata retriever for $uri.", exception)
+            }
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(title)

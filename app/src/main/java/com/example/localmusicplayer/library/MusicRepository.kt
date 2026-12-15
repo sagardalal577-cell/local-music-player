@@ -135,7 +135,11 @@ class MusicRepository(context: Context, private val artistGrouper: ArtistGrouper
                 track.title
             }
             when (settings.librarySortOrder) {
-                SORT_ARTIST -> artistGrouper.groupingKey(track.artist)
+                SORT_ARTIST -> if (settings.groupArtistsAsSingers) {
+                    artistGrouper.groupingKey(track.artist)
+                } else {
+                    track.artist
+                }
                 SORT_ALBUM -> track.album
                 SORT_DATE_ADDED -> track.dateAddedSeconds.toString().padStart(DATE_SORT_WIDTH, '0')
                 SORT_DURATION -> track.durationMs.toString().padStart(DURATION_SORT_WIDTH, '0')
@@ -181,7 +185,11 @@ class MusicRepository(context: Context, private val artistGrouper: ArtistGrouper
                     ?.takeIf(String::isNotBlank)
                     ?: displayName.substringBeforeLast('.', displayName)
                 val rawArtist = cursor.getString(artistIndex)
-                val artist = artistGrouper.singerForTrack(rawArtist, displayName)
+                val artist = if (settings.groupArtistsAsSingers) {
+                    artistGrouper.singerForTrack(rawArtist, displayName)
+                } else {
+                    rawArtist.orEmpty()
+                }
                 if (artist.isBlank() && !settings.includeUnknownArtists) continue
                 val durationMs = cursor.getLong(durationIndex)
                 val sizeBytes = cursor.getLong(sizeIndex)

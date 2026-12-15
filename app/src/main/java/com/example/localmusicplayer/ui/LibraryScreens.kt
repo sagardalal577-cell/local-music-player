@@ -1056,8 +1056,8 @@ private fun SettingsScreen(
                             playbackSpeed = settings.playbackSpeed
                         }
                     },
-                    valueRange = 0.8f..1.5f,
-                    steps = 6,
+                    valueRange = 1f..2f,
+                    steps = 9,
                 )
             }
         }

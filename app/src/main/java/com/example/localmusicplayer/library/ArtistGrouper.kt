@@ -2,6 +2,7 @@ package com.example.localmusicplayer.library
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import org.json.JSONObject
 import java.util.Locale
 
@@ -73,9 +74,20 @@ class ArtistGrouper(context: Context) {
 
     private fun loadMerges(): Map<String, String> {
         val json = preferences.getString(KEY_MERGES, null) ?: return emptyMap()
-        val objectValue = JSONObject(json)
-        return objectValue.keys().asSequence().associateWith { aliasKey ->
-            objectValue.getString(aliasKey)
+        return try {
+            val objectValue = JSONObject(json)
+            val merges = objectValue.keys().asSequence().associateWith { aliasKey ->
+                objectValue.getString(aliasKey)
+            }
+            require(merges.all { (alias, canonical) ->
+                alias.isNotBlank() && cleanSingerName(canonical).isNotBlank()
+            })
+            merges.keys.forEach { resolveAlias(it, merges) }
+            merges
+        } catch (exception: Exception) {
+            Log.w(TAG, "Discarding invalid saved singer merges.", exception)
+            preferences.edit().remove(KEY_MERGES).apply()
+            emptyMap()
         }
     }
 
@@ -108,6 +120,7 @@ class ArtistGrouper(context: Context) {
         name.trim().replace(WHITESPACE, " ").lowercase(Locale.ROOT)
 
     private companion object {
+        const val TAG = "ArtistGrouper"
         const val PREFERENCES_NAME = "artist_singer_merges"
         const val KEY_MERGES = "manual_merges"
         val FEATURE_SEPARATOR = Regex("""\b(?:feat(?:uring)?|ft)\.?\s+""", RegexOption.IGNORE_CASE)
