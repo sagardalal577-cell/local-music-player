@@ -35,10 +35,7 @@ class AudioRouteBroadcastReceiver : BroadcastReceiver() {
 
         val stateStore = PlaybackStateStore(context)
         val cachedState = stateStore.loadFastPlaybackState()
-        if (
-            cachedState.activeTrackUri.isNullOrBlank() ||
-            (!cachedState.wasPlaying && !cachedState.routeResumePending)
-        ) {
+        if (cachedState.activeTrackUri.isNullOrBlank()) {
             return
         }
         if (!stateStore.requestAutoResume()) return

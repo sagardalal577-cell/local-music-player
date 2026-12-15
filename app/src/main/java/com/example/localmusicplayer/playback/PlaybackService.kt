@@ -2,7 +2,11 @@ package com.example.localmusicplayer.playback
 
 import android.content.ContentUris
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Visualizer
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
@@ -44,13 +48,24 @@ class PlaybackService : MediaSessionService() {
     private lateinit var stateStore: PlaybackStateStore
     private lateinit var settingsStore: AppSettingsStore
     private lateinit var player: ExoPlayer
+    private lateinit var audioManager: AudioManager
     private var mediaSession: MediaSession? = null
-    private var audioRouteReceiver: AudioRouteReceiver? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var pendingAutoResume: Runnable? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var silenceVisualizer: Visualizer? = null
     private var loudnessEnhancerEnabled = false
     private var currentAudioSessionId = C.AUDIO_SESSION_ID_UNSET
     private var primaryFadeFactor = 1f
+    @Volatile
     private var skipSilenceEnabled = false
+    @Volatile
+    private var savedPlaybackSpeed = 1f
+    @Volatile
+    private var playbackActive = false
+    private val silenceStateLock = Any()
+    private var silentSinceElapsedMs: Long? = null
+    private var silenceBoostActive = false
     private var preloadPlayer: ExoPlayer? = null
     private var preloadMediaId: String? = null
     private var crossfadeStarted = false
@@ -120,6 +135,8 @@ class PlaybackService : MediaSessionService() {
             } else {
                 clearPreload()
             }
+            resetSilenceBoost()
+            applyPlaybackSpeed(savedPlaybackSpeed)
             savePlaybackState()
             MusicWidgetProvider.refresh(this@PlaybackService, player)
         }
@@ -145,13 +162,25 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-            preloadPlayer?.playbackParameters = playbackParameters
+            preloadPlayer?.playbackParameters = if (isSilenceBoostActive()) {
+                PlaybackParameters(savedPlaybackSpeed)
+            } else {
+                playbackParameters
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                applyPlaybackSpeed(savedPlaybackSpeed)
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            playbackActive = isPlaying
             savePlaybackState()
             MusicWidgetProvider.refresh(this@PlaybackService, player)
             if (!isPlaying) {
+                resetSilenceBoost()
                 mainHandler.removeCallbacks(fadeInRunnable)
                 if (crossfadeStarted || handoffPending) preloadPlayer?.pause()
                 return
@@ -173,6 +202,7 @@ class PlaybackService : MediaSessionService() {
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             currentAudioSessionId = audioSessionId
             attachLoudnessEnhancer(audioSessionId)
+            updateSkipSilenceMode(audioSessionId)
         }
     }
 
@@ -180,6 +210,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
         settingsStore = AppSettingsStore(this)
+        savedPlaybackSpeed = settingsStore.settings.value.playbackSpeed
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -195,10 +226,37 @@ class PlaybackService : MediaSessionService() {
             }
 
         mediaSession = MediaSession.Builder(this, player).build()
-        restorePlaybackState(stateStore.consumeAutoResumeRequest())
-        audioRouteReceiver = AudioRouteReceiver(this, player, settingsStore, stateStore).also {
-            it.register(mainHandler)
+        audioManager = getSystemService(AudioManager::class.java)
+        audioDeviceCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (removedDevices.none(::isResumeCapableOutput)) return
+
+                val wasPlaying = player.isPlaying || player.playWhenReady
+                val shouldResume = wasPlaying &&
+                    settingsStore.settings.value.autoResumeOnAudioConnect
+                if (!stateStore.setRouteResumePending(shouldResume)) {
+                    Log.e(TAG, "Unable to persist the pending audio-route resume state.")
+                }
+                if (wasPlaying) player.pause()
+            }
+
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (addedDevices.none(::isResumeCapableOutput)) return
+
+                if (
+                    settingsStore.settings.value.autoResumeOnAudioConnect &&
+                    player.mediaItemCount > 0 &&
+                    player.playbackState != Player.STATE_IDLE
+                ) {
+                    scheduleAutoResume()
+                } else if (!stateStore.setRouteResumePending(false)) {
+                    Log.e(TAG, "Unable to clear the pending audio-route resume state.")
+                }
+            }
+        }.also { callback ->
+            audioManager.registerAudioDeviceCallback(callback, mainHandler)
         }
+        restorePlaybackState(stateStore.consumeAutoResumeRequest())
         serviceScope.launch(Dispatchers.Main.immediate) {
             settingsStore.settings.collect { settings ->
                 setCrossfadeDurationMs(settings.crossfadeDurationMs)
@@ -218,6 +276,8 @@ class PlaybackService : MediaSessionService() {
         ) {
             if (player.isPlaying || player.playWhenReady) {
                 stateStore.setRouteResumePending(false)
+            } else if (player.mediaItemCount > 0) {
+                scheduleAutoResume()
             } else {
                 restorePlaybackState(autoResume = true)
             }
@@ -239,13 +299,16 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         serviceDestroyed = true
         savePlaybackState()
-        audioRouteReceiver?.unregister()
-        audioRouteReceiver = null
+        audioDeviceCallback?.let(audioManager::unregisterAudioDeviceCallback)
+        audioDeviceCallback = null
         serviceScope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
+        pendingAutoResume = null
         clearPreload()
         loudnessEnhancer?.release()
         loudnessEnhancer = null
+        silenceVisualizer?.release()
+        silenceVisualizer = null
         mediaSession?.release()
         mediaSession = null
         if (::player.isInitialized) {
@@ -269,18 +332,18 @@ class PlaybackService : MediaSessionService() {
         require(speed in MIN_PLAYBACK_SPEED..MAX_PLAYBACK_SPEED) {
             "Playback speed must be between 0.8x and 1.5x."
         }
+        savedPlaybackSpeed = speed
         runOnPlayerThread {
-            val parameters = PlaybackParameters(speed)
-            player.playbackParameters = parameters
-            preloadPlayer?.playbackParameters = parameters
+            applyPlaybackSpeed(savedPlaybackSpeed)
         }
     }
 
     fun setSkipSilenceEnabled(enabled: Boolean) {
         runOnPlayerThread {
             skipSilenceEnabled = enabled
-            player.setSkipSilenceEnabled(enabled)
-            preloadPlayer?.setSkipSilenceEnabled(enabled)
+            resetSilenceBoost()
+            updateSkipSilenceMode(currentAudioSessionId)
+            applyPlaybackSpeed(savedPlaybackSpeed)
         }
     }
 
@@ -344,10 +407,7 @@ class PlaybackService : MediaSessionService() {
             )
             player.prepare()
             if (autoResume && activeUri != null) {
-                player.play()
-                if (!stateStore.setRouteResumePending(false)) {
-                    Log.e(TAG, "Failed to clear the pending audio-route resume state.")
-                }
+                scheduleAutoResume()
             }
         } catch (exception: IllegalArgumentException) {
             Log.e(TAG, "Unable to restore the cached playback queue.", exception)
@@ -471,8 +531,8 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(false)
             .build()
             .apply {
-                playbackParameters = player.playbackParameters
-                setSkipSilenceEnabled(skipSilenceEnabled)
+                playbackParameters = PlaybackParameters(savedPlaybackSpeed)
+                setSkipSilenceEnabled(skipSilenceEnabled && silenceVisualizer == null)
                 volume = 0f
                 setMediaItem(mediaItem)
                 prepare()
@@ -529,14 +589,171 @@ class PlaybackService : MediaSessionService() {
 
         try {
             loudnessEnhancer = LoudnessEnhancer(audioSessionId).apply {
-                setTargetGain(600)
+                setTargetGain(800)
                 setEnabled(true)
             }
         } catch (exception: RuntimeException) {
             Log.e(TAG, "Unable to enable LoudnessEnhancer.", exception)
-            loudnessEnhancerEnabled = false
         }
     }
+
+    private fun applyPlaybackSpeed(speed: Float) {
+        val parameters = PlaybackParameters(
+            if (isSilenceBoostActive()) SKIP_SILENCE_SPEED else speed,
+        )
+        player.playbackParameters = parameters
+        preloadPlayer?.playbackParameters = PlaybackParameters(speed)
+    }
+
+    private fun updateSkipSilenceMode(audioSessionId: Int) {
+        resetSilenceBoost()
+        silenceVisualizer?.release()
+        silenceVisualizer = null
+        synchronized(silenceStateLock) {
+            silentSinceElapsedMs = null
+        }
+
+        if (
+            skipSilenceEnabled &&
+            audioSessionId != C.AUDIO_SESSION_ID_UNSET &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                silenceVisualizer = Visualizer(audioSessionId).apply {
+                    captureSize = Visualizer.getCaptureSizeRange()[1]
+                    setDataCaptureListener(
+                        object : Visualizer.OnDataCaptureListener {
+                            override fun onWaveFormDataCapture(
+                                visualizer: Visualizer,
+                                waveform: ByteArray,
+                                samplingRate: Int,
+                            ) {
+                                updateSilenceBoost(isSilentWaveform(waveform))
+                            }
+
+                            override fun onFftDataCapture(
+                                visualizer: Visualizer,
+                                fft: ByteArray,
+                                samplingRate: Int,
+                            ) = Unit
+                        },
+                        Visualizer.getMaxCaptureRate() / 2,
+                        true,
+                        false,
+                    )
+                    enabled = true
+                }
+            } catch (exception: RuntimeException) {
+                Log.e(
+                    TAG,
+                    "Unable to enable silence analysis; using native silence skipping.",
+                    exception,
+                )
+                silenceVisualizer?.release()
+                silenceVisualizer = null
+            }
+        }
+
+        val useNativeSilenceSkipping = skipSilenceEnabled && silenceVisualizer == null
+        player.setSkipSilenceEnabled(useNativeSilenceSkipping)
+        preloadPlayer?.setSkipSilenceEnabled(useNativeSilenceSkipping)
+    }
+
+    private fun updateSilenceBoost(isSilent: Boolean) {
+        if (serviceDestroyed || !playbackActive) return
+        val now = SystemClock.elapsedRealtime()
+        var shouldAccelerate = false
+        var shouldRestoreSpeed = false
+        synchronized(silenceStateLock) {
+            if (!skipSilenceEnabled) return
+            if (isSilent) {
+                val silentSince = silentSinceElapsedMs ?: now.also {
+                    silentSinceElapsedMs = it
+                }
+                if (!silenceBoostActive && now - silentSince >= SILENCE_BOOST_DELAY_MS) {
+                    silenceBoostActive = true
+                    shouldAccelerate = true
+                }
+            } else {
+                silentSinceElapsedMs = null
+                if (silenceBoostActive) {
+                    silenceBoostActive = false
+                    shouldRestoreSpeed = true
+                }
+            }
+        }
+        if (shouldAccelerate) {
+            runOnPlayerThread {
+                if (!serviceDestroyed && skipSilenceEnabled && isSilenceBoostActive()) {
+                    player.playbackParameters = PlaybackParameters(SKIP_SILENCE_SPEED)
+                }
+            }
+        } else if (shouldRestoreSpeed) {
+            runOnPlayerThread {
+                if (!serviceDestroyed && skipSilenceEnabled && !isSilenceBoostActive()) {
+                    applyPlaybackSpeed(savedPlaybackSpeed)
+                }
+            }
+        }
+    }
+
+    private fun resetSilenceBoost() {
+        val wasActive = synchronized(silenceStateLock) {
+            silentSinceElapsedMs = null
+            val wasBoosted = silenceBoostActive
+            silenceBoostActive = false
+            wasBoosted
+        }
+        if (wasActive && ::player.isInitialized) {
+            player.playbackParameters = PlaybackParameters(savedPlaybackSpeed)
+        }
+    }
+
+    private fun isSilenceBoostActive(): Boolean =
+        synchronized(silenceStateLock) { silenceBoostActive }
+
+    private fun isSilentWaveform(waveform: ByteArray): Boolean {
+        if (waveform.isEmpty()) return false
+        var sumSquares = 0L
+        var peak = 0
+        waveform.forEach { sample ->
+            val amplitude = kotlin.math.abs((sample.toInt() and 0xFF) - 128)
+            sumSquares += amplitude.toLong() * amplitude
+            peak = maxOf(peak, amplitude)
+        }
+        val rms = kotlin.math.sqrt(sumSquares.toDouble() / waveform.size)
+        return rms <= SILENCE_RMS_THRESHOLD && peak <= SILENCE_PEAK_THRESHOLD
+    }
+
+    private fun scheduleAutoResume() {
+        pendingAutoResume?.let(mainHandler::removeCallbacks)
+        val resume = Runnable {
+            pendingAutoResume = null
+            if (
+                settingsStore.settings.value.autoResumeOnAudioConnect &&
+                player.mediaItemCount > 0 &&
+                player.playbackState != Player.STATE_IDLE &&
+                !player.isPlaying
+            ) {
+                player.play()
+            }
+            if (!stateStore.setRouteResumePending(false)) {
+                Log.e(TAG, "Unable to clear the pending audio-route resume state.")
+            }
+        }
+        pendingAutoResume = resume
+        mainHandler.postDelayed(resume, AUTO_RESUME_ROUTE_SETTLE_MS)
+    }
+
+    private fun isResumeCapableOutput(device: AudioDeviceInfo): Boolean =
+        device.isSink && when (device.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> true
+            else -> false
+        }
 
     private fun runOnPlayerThread(action: () -> Unit) {
         check(::player.isInitialized) { "PlaybackService has not been created." }
@@ -614,6 +831,11 @@ class PlaybackService : MediaSessionService() {
         private const val CHECKPOINT_INTERVAL_MS = 1_000L
         private const val PLAYBACK_TICK_MS = 50L
         private const val VOLUME_TICK_MS = 50L
+        private const val AUTO_RESUME_ROUTE_SETTLE_MS = 500L
+        private const val SILENCE_BOOST_DELAY_MS = 350L
+        private const val SILENCE_RMS_THRESHOLD = 3.0
+        private const val SILENCE_PEAK_THRESHOLD = 12
+        private const val SKIP_SILENCE_SPEED = 2.5f
         private const val RESUME_FADE_DURATION_MS = 1_500L
         private const val HANDOFF_FADE_DURATION_MS = 250L
         private const val MIN_PLAYBACK_SPEED = 0.8f

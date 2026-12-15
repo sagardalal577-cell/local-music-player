@@ -1,5 +1,6 @@
 package com.example.localmusicplayer.ui
 
+import android.Manifest
 import android.app.Activity
 import android.os.Build
 import android.util.Log
@@ -978,6 +979,11 @@ private fun SettingsScreen(
             }
         }
     }
+    val skipSilencePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        onUpdate { it.copy(skipSilenceEnabled = true) }
+    }
 
     Column(
         modifier = Modifier
@@ -1000,9 +1006,9 @@ private fun SettingsScreen(
                 }
                 Slider(
                     value = crossfadeSeconds,
-                    onValueChange = { crossfadeSeconds = it },
-                    onValueChangeFinished = {
-                        val durationMs = (crossfadeSeconds * 1_000f).toInt().coerceIn(0, 5_000)
+                    onValueChange = { seconds ->
+                        crossfadeSeconds = seconds
+                        val durationMs = (seconds * 1_000f).toInt().coerceIn(0, 5_000)
                         if (!onUpdate { it.copy(crossfadeDurationMs = durationMs) }) {
                             crossfadeSeconds = settings.crossfadeDurationMs / 1_000f
                         }
@@ -1022,9 +1028,9 @@ private fun SettingsScreen(
                 )
                 Slider(
                     value = playbackSpeed,
-                    onValueChange = { playbackSpeed = it },
-                    onValueChangeFinished = {
-                        if (!onUpdate { it.copy(playbackSpeed = playbackSpeed) }) {
+                    onValueChange = { speed ->
+                        playbackSpeed = speed
+                        if (!onUpdate { it.copy(playbackSpeed = speed) }) {
                             playbackSpeed = settings.playbackSpeed
                         }
                     },
@@ -1035,10 +1041,18 @@ private fun SettingsScreen(
         }
         SettingToggleCard(
             title = "Skip silence",
-            subtitle = "Skip silent portions during playback.",
+            subtitle = "Skip silence; audio analysis can accelerate sustained silence to 2.5x.",
             checked = settings.skipSilenceEnabled,
             onCheckedChange = { enabled ->
-                onUpdate { it.copy(skipSilenceEnabled = enabled) }
+                if (
+                    !enabled ||
+                    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    onUpdate { it.copy(skipSilenceEnabled = enabled) }
+                } else {
+                    skipSilencePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
             },
         )
         SettingToggleCard(
