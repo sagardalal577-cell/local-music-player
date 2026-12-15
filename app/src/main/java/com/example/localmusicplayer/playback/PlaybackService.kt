@@ -25,6 +25,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.example.localmusicplayer.library.ArtworkCache
 import com.example.localmusicplayer.settings.AppSettingsStore
 import com.example.localmusicplayer.widget.MusicWidgetProvider
 import kotlinx.coroutines.CoroutineScope
@@ -122,6 +123,7 @@ class PlaybackService : MediaSessionService() {
     private val playerListener = object : Player.Listener {
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             savePlaybackState()
+            preloadQueueArtwork()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -137,6 +139,7 @@ class PlaybackService : MediaSessionService() {
             }
             resetSilenceBoost()
             applyPlaybackSpeed(savedPlaybackSpeed)
+            preloadQueueArtwork()
             savePlaybackState()
             MusicWidgetProvider.refresh(this@PlaybackService, player)
         }
@@ -505,6 +508,26 @@ class PlaybackService : MediaSessionService() {
             nextPlayer.play()
         }
         applyPrimaryVolume()
+    }
+
+    private fun preloadQueueArtwork() {
+        if (!::player.isInitialized || player.mediaItemCount == 0) return
+        val queueIndices = setOf(
+            player.currentMediaItemIndex,
+            player.nextMediaItemIndex,
+            player.previousMediaItemIndex,
+        )
+        queueIndices.forEach { index ->
+            if (index !in 0 until player.mediaItemCount) return@forEach
+            val item = player.getMediaItemAt(index)
+            val uri = item.localConfiguration?.uri ?: item.mediaMetadata.artworkUri
+                ?: return@forEach
+            ArtworkCache.preload(
+                this,
+                uri,
+                fallbackArtworkUri = item.mediaMetadata.artworkUri,
+            )
+        }
     }
 
     private fun crossfadeWindowMs(): Long {

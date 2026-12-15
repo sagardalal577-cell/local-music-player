@@ -120,10 +120,13 @@ private enum class SongQuickFilter(val label: String) {
     ALL("All songs"),
     FAVORITES("Favorites"),
     MOST_PLAYED("Most Played"),
+    RECENTLY_ADDED("Recently Added"),
     RECENTLY_PLAYED("Recently Played"),
 }
 
 private const val TAG = "LibraryScreens"
+private val TRACK_TITLE_ORDER =
+    compareBy(String.CASE_INSENSITIVE_ORDER) { track: MusicTrack -> track.title }
 
 @Composable
 fun LibraryScreens(viewModel: PlayerViewModel) {
@@ -269,14 +272,14 @@ private fun LibraryContent(
                             favoriteIds = favoriteIds,
                             playCounts = playCounts,
                             lastPlayedAtMs = lastPlayedAtMs,
-                            onPlay = { track -> viewModel.playTracks(visibleTracks, visibleTracks.indexOf(track)) },
+                            onPlay = { queue, index -> viewModel.playTracks(queue, index) },
                             onFavorite = viewModel::toggleFavorite,
                             onMore = { actionTrack = it },
                         )
                         LibraryTab.SINGERS -> SingersScreen(
                             tracks = tracks,
                             searchText = searchText,
-                            onPlay = viewModel::playTrack,
+                            onPlay = { queue, index -> viewModel.playTracks(queue, index) },
                             onMerge = { mergeSinger = it },
                         )
                         LibraryTab.FOLDERS -> FoldersScreen(
@@ -286,18 +289,12 @@ private fun LibraryContent(
                             favoriteIds = favoriteIds,
                             onSelectFolder = { selectedFolder = it },
                             onBack = { selectedFolder = null },
-                            onPlay = { track, folderPath ->
-                                val folderTracks = tracks.filter {
-                                    it.folderPath.ifBlank { "Unknown folder" } == folderPath
-                                }
-                                val startIndex = folderTracks.indexOfFirst { it.id == track.id }
-                                if (startIndex >= 0) {
-                                    viewModel.playTracks(
-                                        folderTracks,
-                                        startIndex,
-                                        "folder:$folderPath",
-                                    )
-                                }
+                            onPlay = { folderTracks, startIndex, folderPath ->
+                                viewModel.playTracks(
+                                    folderTracks,
+                                    startIndex,
+                                    "folder:$folderPath",
+                                )
                             },
                             onFavorite = viewModel::toggleFavorite,
                             onMore = { actionTrack = it },
@@ -493,22 +490,27 @@ private fun SongsScreen(
     favoriteIds: Set<String>,
     playCounts: Map<String, Long>,
     lastPlayedAtMs: Map<String, Long>,
-    onPlay: (MusicTrack) -> Unit,
+    onPlay: (List<MusicTrack>, Int) -> Unit,
     onFavorite: (String) -> Boolean,
     onMore: (MusicTrack) -> Unit,
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(SongQuickFilter.ALL) }
+    val alphabeticalTracks = remember(tracks) { tracks.sortedWith(TRACK_TITLE_ORDER) }
     val displayedTracks = remember(tracks, favoriteIds, playCounts, lastPlayedAtMs, selectedFilter) {
         val tracksById = tracks.associateBy(MusicTrack::id)
         when (selectedFilter) {
-            SongQuickFilter.ALL -> tracks
-            SongQuickFilter.FAVORITES -> tracks.filter { it.id in favoriteIds }
+            SongQuickFilter.ALL -> alphabeticalTracks
+            SongQuickFilter.FAVORITES -> alphabeticalTracks.filter { it.id in favoriteIds }
             SongQuickFilter.MOST_PLAYED -> playCounts.entries
                 .sortedWith(
                     compareByDescending<Map.Entry<String, Long>> { it.value }
                         .thenByDescending { lastPlayedAtMs[it.key] ?: 0L },
                 )
                 .mapNotNull { tracksById[it.key] }
+            SongQuickFilter.RECENTLY_ADDED -> tracks.sortedWith(
+                compareByDescending<MusicTrack> { it.dateAddedSeconds }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title },
+            )
             SongQuickFilter.RECENTLY_PLAYED -> lastPlayedAtMs.entries
                 .sortedByDescending { it.value }
                 .mapNotNull { tracksById[it.key] }
@@ -560,7 +562,10 @@ private fun SongsScreen(
                     SongRow(
                         track = track,
                         isFavorite = track.id in favoriteIds,
-                        onClick = { onPlay(track) },
+                        onClick = {
+                            val index = displayedTracks.indexOfFirst { it.id == track.id }
+                            if (index >= 0) onPlay(displayedTracks, index)
+                        },
                         onFavorite = { onFavorite(track.id) },
                         onMore = { onMore(track) },
                     )
@@ -624,7 +629,15 @@ private fun SongRow(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.MusicNote, contentDescription = null)
+            CachedArtworkImage(
+                uri = track.uri,
+                maxDimension = 160,
+                fallbackArtworkUri = track.artworkUri,
+                modifier = Modifier.fillMaxSize(),
+                contentDescription = track.title,
+            ) {
+                Icon(Icons.Filled.MusicNote, contentDescription = null)
+            }
         }
         Column(
             modifier = Modifier
@@ -688,7 +701,7 @@ private fun FormatBadge(label: String) {
 private fun SingersScreen(
     tracks: List<MusicTrack>,
     searchText: String,
-    onPlay: (MusicTrack) -> Unit,
+    onPlay: (List<MusicTrack>, Int) -> Unit,
     onMerge: (String) -> Unit,
 ) {
     val singers = remember(tracks) {
@@ -706,10 +719,13 @@ private fun SingersScreen(
         val visibleSingers = singers.filterKeys { it.contains(searchText, ignoreCase = true) }
         if (visibleSingers.isEmpty()) item { EmptyLibraryMessage("No singers found.") }
         items(visibleSingers.entries.toList(), key = { it.key }) { (singer, songs) ->
+            val orderedSongs = songs.sortedWith(TRACK_TITLE_ORDER)
             LiquidGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { songs.firstOrNull()?.let(onPlay) },
+                    .clickable {
+                        if (orderedSongs.isNotEmpty()) onPlay(orderedSongs, 0)
+                    },
             ) {
                 Row(
                     modifier = Modifier
@@ -747,7 +763,7 @@ private fun FoldersScreen(
     favoriteIds: Set<String>,
     onSelectFolder: (String) -> Unit,
     onBack: () -> Unit,
-    onPlay: (MusicTrack, String) -> Unit,
+    onPlay: (List<MusicTrack>, Int, String) -> Unit,
     onFavorite: (String) -> Boolean,
     onMore: (MusicTrack) -> Unit,
 ) {
@@ -763,7 +779,9 @@ private fun FoldersScreen(
                 tracks = folders[currentFolderPath].orEmpty()
                     .filter { it.title.contains(searchText, true) || it.artist.contains(searchText, true) },
                 favoriteIds = favoriteIds,
-                onPlay = { track -> onPlay(track, currentFolderPath) },
+                onPlay = { folderTracks, startIndex ->
+                    onPlay(folderTracks, startIndex, currentFolderPath)
+                },
                 onFavorite = onFavorite,
                 onMore = onMore,
             )
@@ -811,10 +829,11 @@ private fun FoldersScreen(
 private fun SongsList(
     tracks: List<MusicTrack>,
     favoriteIds: Set<String>,
-    onPlay: (MusicTrack) -> Unit,
+    onPlay: (List<MusicTrack>, Int) -> Unit,
     onFavorite: (String) -> Boolean,
     onMore: (MusicTrack) -> Unit,
 ) {
+    val displayedTracks = remember(tracks) { tracks.sortedWith(TRACK_TITLE_ORDER) }
     LazyColumn(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             horizontal = 16.dp,
@@ -822,11 +841,14 @@ private fun SongsList(
         ),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        items(tracks, key = MusicTrack::id) { track ->
+        items(displayedTracks, key = MusicTrack::id) { track ->
             SongRow(
                 track = track,
                 isFavorite = track.id in favoriteIds,
-                onClick = { onPlay(track) },
+                onClick = {
+                    val index = displayedTracks.indexOfFirst { it.id == track.id }
+                    if (index >= 0) onPlay(displayedTracks, index)
+                },
                 onFavorite = { onFavorite(track.id) },
                 onMore = { onMore(track) },
             )
@@ -1176,7 +1198,19 @@ private fun MiniPlayer(
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                CachedArtworkImage(
+                    uri = track?.uri,
+                    maxDimension = 160,
+                    fallbackArtworkUri = track?.artworkUri,
+                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = track?.title,
+                ) {
+                    Icon(
+                        Icons.Filled.LibraryMusic,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             Column(
                 modifier = Modifier

@@ -2,8 +2,6 @@ package com.example.localmusicplayer.player
 
 import android.app.Application
 import android.content.ComponentName
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -27,6 +25,7 @@ import androidx.media3.session.SessionToken
 import android.app.PendingIntent
 import android.os.Build
 import com.example.localmusicplayer.library.ArtistGrouper
+import com.example.localmusicplayer.library.ArtworkCache
 import com.example.localmusicplayer.library.AudioTrimResult
 import com.example.localmusicplayer.library.AudioTrimmer
 import com.example.localmusicplayer.library.LibraryHealthReport
@@ -49,7 +48,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.io.IOException
-import java.util.LinkedHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.UUID
@@ -93,14 +91,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val mutableCurrentArtworkBitmap = MutableStateFlow<ImageBitmap?>(null)
     val currentArtworkBitmap: StateFlow<ImageBitmap?> = mutableCurrentArtworkBitmap.asStateFlow()
-
-    private val artworkCache = object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-            size > MAX_CACHED_ARTWORKS
-    }
-    private val pendingArtworkUris = mutableSetOf<String>()
-    private var lastArtworkData: ByteArray? = null
-    private var lastArtworkUri: Uri? = null
+    private var currentArtworkFallbackUri: Uri? = null
 
     private val mutablePositionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = mutablePositionMs.asStateFlow()
@@ -312,16 +303,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             try {
+                val playbackQueue = queue.toList()
                 val (items, savedPositionMs) = withContext(Dispatchers.IO) {
-                    queue.mapIndexed { index, track ->
+                    playbackQueue.map { track ->
                         toMediaItem(
                             track,
-                            includeArtworkData = index == startIndex,
                             resumeGroupId = resumeGroupId,
                         )
                     } to resumeGroupId?.let(playbackStateStore::loadResumePosition)
                 }
-                val durationMs = queue[startIndex].durationMs
+                val durationMs = playbackQueue[startIndex].durationMs
                 val startPositionMs = savedPositionMs
                     ?.coerceAtLeast(0L)
                     ?.let { position ->
@@ -419,7 +410,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             try {
-                val item = withContext(Dispatchers.IO) { toMediaItem(track, includeArtworkData = true) }
+                val item = withContext(Dispatchers.IO) { toMediaItem(track) }
                 currentController.setMediaItem(item, startMs)
                 currentController.prepare()
                 currentController.play()
@@ -602,7 +593,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         var title = fallbackTitle
         var artist: String? = null
         var album: String? = null
-        var artwork: ByteArray? = null
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(getApplication(), uri)
@@ -613,7 +603,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 ?.takeIf(String::isNotBlank)
             album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                 ?.takeIf(String::isNotBlank)
-            artwork = retriever.embeddedPicture
         } catch (exception: RuntimeException) {
             Log.w(TAG, "Unable to read embedded metadata for $uri.", exception)
         } finally {
@@ -624,9 +613,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .apply {
                 artist?.let(::setArtist)
                 album?.let(::setAlbumTitle)
-                artwork?.let {
-                    setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                }
             }
             .build()
         return MediaItem.Builder()
@@ -666,86 +652,50 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun updateCurrentMediaItem(mediaItem: MediaItem?) {
         mutableCurrentTrackId.value = mediaItem?.mediaId?.takeIf(String::isNotBlank)
-        val artworkUri = mediaItem?.mediaMetadata?.artworkUri
-        val artworkData = mediaItem?.mediaMetadata?.artworkData
         val trackUri = mediaItem?.localConfiguration?.uri?.toString()
             ?: mediaItem?.mediaId?.takeIf(String::isNotBlank)
-        val sourceChanged = artworkData !== lastArtworkData || artworkUri != lastArtworkUri
-        if (trackUri != mutableCurrentArtworkTrackUri.value || sourceChanged) {
+        val fallbackArtworkUri = mediaItem?.mediaMetadata?.artworkUri
+        if (
+            trackUri != mutableCurrentArtworkTrackUri.value ||
+            fallbackArtworkUri != currentArtworkFallbackUri
+        ) {
             mutableCurrentArtworkTrackUri.value = trackUri
-            lastArtworkData = artworkData
-            lastArtworkUri = artworkUri
-            mutableCurrentArtworkBitmap.value = trackUri?.let(artworkCache::get)
+            currentArtworkFallbackUri = fallbackArtworkUri
+            val artworkUri = trackUri?.let(Uri::parse)
+            mutableCurrentArtworkBitmap.value = artworkUri
+                ?.let {
+                    ArtworkCache.getCached(it, NOW_PLAYING_ARTWORK_SIZE, fallbackArtworkUri)
+                }
+                ?.asImageBitmap()
             if (trackUri != null && mutableCurrentArtworkBitmap.value == null) {
-                loadArtwork(trackUri, artworkUri, artworkData)
+                loadArtwork(trackUri, fallbackArtworkUri)
             }
         }
     }
 
-    private fun loadArtwork(trackUri: String, artworkUri: Uri?, artworkData: ByteArray?) {
-        if (!pendingArtworkUris.add(trackUri)) return
+    private fun loadArtwork(trackUri: String, fallbackArtworkUri: Uri?) {
         viewModelScope.launch {
             val image = try {
-                withContext(Dispatchers.IO) {
-                    decodeArtwork(artworkData, artworkUri)?.asImageBitmap()
-                }
-            } catch (exception: IOException) {
+                ArtworkCache.load(
+                    getApplication<Application>(),
+                    Uri.parse(trackUri),
+                    NOW_PLAYING_ARTWORK_SIZE,
+                    fallbackArtworkUri,
+                )?.asImageBitmap()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
                 Log.w(TAG, "Unable to load artwork for $trackUri.", exception)
                 null
-            } catch (exception: SecurityException) {
-                Log.w(TAG, "Artwork access was denied for $trackUri.", exception)
-                null
-            } finally {
-                pendingArtworkUris.remove(trackUri)
             }
-            if (image != null) {
-                artworkCache[trackUri] = image
-                if (mutableCurrentArtworkTrackUri.value == trackUri) {
-                    mutableCurrentArtworkBitmap.value = image
-                }
+            if (
+                image != null &&
+                mutableCurrentArtworkTrackUri.value == trackUri &&
+                currentArtworkFallbackUri == fallbackArtworkUri
+            ) {
+                mutableCurrentArtworkBitmap.value = image
             }
         }
-    }
-
-    private fun decodeArtwork(artworkData: ByteArray?, artworkUri: Uri?): Bitmap? =
-        artworkData?.let(::decodeArtworkData)
-            ?: artworkUri?.let(::decodeArtworkUri)
-
-    private fun decodeArtworkData(data: ByteArray): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
-        }
-        return BitmapFactory.decodeByteArray(data, 0, data.size, options)
-    }
-
-    private fun decodeArtworkUri(uri: Uri): Bitmap? {
-        val context = getApplication<Application>()
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsStream = context.contentResolver.openInputStream(uri) ?: return null
-        boundsStream.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = artworkSampleSize(bounds.outWidth, bounds.outHeight)
-        }
-        return context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, options)
-        }
-    }
-
-    private fun artworkSampleSize(width: Int, height: Int): Int {
-        val maxDimension = maxOf(width, height)
-        if (maxDimension <= ARTWORK_TARGET_MAX_DIMENSION) return 1
-        var sampleSize = 1
-        while (maxDimension / sampleSize > ARTWORK_TARGET_MAX_DIMENSION) {
-            sampleSize *= 2
-        }
-        return sampleSize
     }
 
     private fun updateAudioTrackSpec(mediaId: String?) {
@@ -812,7 +762,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun toMediaItem(
         track: MusicTrack,
-        includeArtworkData: Boolean,
         resumeGroupId: String? = null,
     ): MediaItem {
         val metadata = MediaMetadata.Builder()
@@ -827,13 +776,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     })
                 }
             }
-            .apply {
-                if (includeArtworkData) {
-                    readEmbeddedArtwork(track)?.let { artwork ->
-                        setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    }
-                }
-            }
             .build()
         return MediaItem.Builder()
             .setMediaId(track.id)
@@ -842,27 +784,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .build()
     }
 
-    private fun readEmbeddedArtwork(track: MusicTrack): ByteArray? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(getApplication(), track.uri)
-            retriever.embeddedPicture
-        } catch (exception: RuntimeException) {
-            Log.w(TAG, "Unable to read embedded artwork for ${track.uri}.", exception)
-            null
-        } finally {
-            retriever.release()
-        }
-    }
-
     private fun reportError(message: String) {
         mutableError.value = message
     }
 
     private companion object {
         const val TAG = "PlayerViewModel"
-        const val MAX_CACHED_ARTWORKS = 6
-        const val ARTWORK_TARGET_MAX_DIMENSION = 512
+        const val NOW_PLAYING_ARTWORK_SIZE = 720
         const val PLAYBACK_PROGRESS_INTERVAL_MS = 16L
         const val IDLE_PROGRESS_INTERVAL_MS = 250L
     }
