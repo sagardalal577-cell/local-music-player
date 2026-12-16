@@ -43,6 +43,12 @@ data class LocalPlaylist(
     val updatedAtMs: Long,
 )
 
+internal fun isNumericMediaStoreId(title: String?, mediaId: String?): Boolean {
+    val titleNumber = title?.trim()?.toLongOrNull() ?: return false
+    val mediaIdNumber = mediaId?.toLongOrNull() ?: return false
+    return titleNumber == mediaIdNumber
+}
+
 class MusicRepository(context: Context, private val artistGrouper: ArtistGrouper = ArtistGrouper(context)) {
     private val appContext = context.applicationContext
     private val playlistDirectory = File(appContext.filesDir, PLAYLIST_DIRECTORY)
@@ -181,9 +187,13 @@ class MusicRepository(context: Context, private val artistGrouper: ArtistGrouper
                 val folderPath = resolveFolderPath(relativePath, absolutePath)
                 if (!shouldIncludeFolder(folderPath, settings)) continue
 
+                val fallbackTitle = displayName.substringBeforeLast('.', displayName)
+                    .takeIf(String::isNotBlank)
+                    ?: "Audio file"
                 val title = cursor.getString(titleIndex)
-                    ?.takeIf(String::isNotBlank)
-                    ?: displayName.substringBeforeLast('.', displayName)
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !isNumericMediaStoreId(it, id.toString()) }
+                    ?: fallbackTitle
                 val rawArtist = cursor.getString(artistIndex)
                 val artist = if (settings.groupArtistsAsSingers) {
                     artistGrouper.singerForTrack(rawArtist, displayName)

@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.MediaStore
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -26,18 +27,30 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.localmusicplayer.library.ArtworkCache
+import com.example.localmusicplayer.library.isNumericMediaStoreId
 import com.example.localmusicplayer.settings.AppSettingsStore
 import com.example.localmusicplayer.widget.MusicWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
 
 class PlaybackService : MediaSessionService() {
+    private data class RestoredTrackMetadata(
+        val title: String?,
+        val displayName: String?,
+        val artist: String?,
+        val album: String?,
+        val albumId: Long?,
+        val durationMs: Long?,
+    )
+
     inner class LocalBinder : Binder() {
         val service: PlaybackService
             get() = this@PlaybackService
@@ -387,40 +400,57 @@ class PlaybackService : MediaSessionService() {
             }
             return
         }
-        if (serviceDestroyed) return
-
         val activeIndex = queueUris.indexOf(activeUri).takeIf { it >= 0 }
             ?: snapshot.queueIds.indexOf(snapshot.activeSongId).coerceAtLeast(0)
-        val items = queueUris.mapIndexed { index, uriText ->
-            cachedMediaItem(
-                uriText = uriText,
-                mediaId = snapshot.queueIds.getOrNull(index) ?: uriText,
-                fastState = fastState,
-                isActive = uriText == activeUri,
-            )
-        }
-        try {
-            player.setMediaItems(
-                items,
-                activeIndex.coerceIn(items.indices),
-                if (fastState.activeTrackUri != null) {
-                    fastState.positionMs
-                } else {
-                    snapshot.positionMs
-                }.coerceAtLeast(0L),
-            )
-            player.shuffleModeEnabled = snapshot.shuffleEnabled
-            player.repeatMode = snapshot.repeatMode.coerceIn(
-                Player.REPEAT_MODE_OFF,
-                Player.REPEAT_MODE_ALL,
-            )
-            player.prepare()
-            if (autoResume && activeUri != null) {
-                scheduleAutoResume()
+        serviceScope.launch {
+            val items = try {
+                withContext(Dispatchers.IO) {
+                    queueUris.mapIndexed { index, uriText ->
+                        cachedMediaItem(
+                            uriText = uriText,
+                            mediaId = snapshot.queueIds.getOrNull(index) ?: uriText,
+                            fastState = fastState,
+                            isActive = uriText == activeUri,
+                        )
+                    }
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e(TAG, "Unable to rebuild the cached playback queue.", exception)
+                if (autoResume && !stateStore.setRouteResumePending(false)) {
+                    Log.e(TAG, "Failed to clear the pending audio-route resume state.")
+                }
+                return@launch
             }
-        } catch (exception: IllegalArgumentException) {
-            Log.e(TAG, "Unable to restore the cached playback queue.", exception)
-            if (autoResume) stateStore.setRouteResumePending(false)
+            withContext(Dispatchers.Main.immediate) {
+                if (serviceDestroyed) return@withContext
+                try {
+                    player.setMediaItems(
+                        items,
+                        activeIndex.coerceIn(items.indices),
+                        if (fastState.activeTrackUri != null) {
+                            fastState.positionMs
+                        } else {
+                            snapshot.positionMs
+                        }.coerceAtLeast(0L),
+                    )
+                    player.shuffleModeEnabled = snapshot.shuffleEnabled
+                    player.repeatMode = snapshot.repeatMode.coerceIn(
+                        Player.REPEAT_MODE_OFF,
+                        Player.REPEAT_MODE_ALL,
+                    )
+                    player.prepare()
+                    if (autoResume && activeUri != null) {
+                        scheduleAutoResume()
+                    }
+                } catch (exception: IllegalArgumentException) {
+                    Log.e(TAG, "Unable to restore the cached playback queue.", exception)
+                    if (autoResume && !stateStore.setRouteResumePending(false)) {
+                        Log.e(TAG, "Failed to clear the pending audio-route resume state.")
+                    }
+                }
+            }
         }
     }
 
@@ -832,23 +862,56 @@ class PlaybackService : MediaSessionService() {
         isActive: Boolean,
     ): MediaItem {
         val uri = uriForStoredMediaId(uriText)
-        val fallbackTitle = uri.lastPathSegment
-            ?.substringAfterLast('/')
-            ?.substringBeforeLast('.')
+        val restoredMetadata = readRestoredTrackMetadata(uri)
+        val displayName = restoredMetadata?.displayName ?: resolveDisplayName(uri)
+        val fallbackTitle = displayName
+            ?.substringBeforeLast('.', displayName)
             ?.takeIf(String::isNotBlank)
+            ?: uri.takeIf { it.scheme == "file" }
+                ?.path
+                ?.let(::File)
+                ?.nameWithoutExtension
+                ?.takeIf(String::isNotBlank)
             ?: "Audio file"
+        val rowId = mediaStoreRowId(uri)
+        val mediaStoreTitle = restoredMetadata?.title?.trim()?.takeIf {
+            it.isNotBlank() && !isNumericMediaStoreId(it, rowId)
+        }
+        val savedTitle = fastState.title?.trim()?.takeIf {
+            it.isNotBlank() &&
+                !isNumericMediaStoreId(it, mediaId) &&
+                !isNumericMediaStoreId(it, rowId)
+        }
         val metadata = MediaMetadata.Builder()
             .setTitle(
                 if (isActive) {
-                    fastState.title?.takeIf(String::isNotBlank) ?: fallbackTitle
+                    savedTitle ?: mediaStoreTitle ?: fallbackTitle
                 } else {
-                    fallbackTitle
+                    mediaStoreTitle ?: fallbackTitle
                 },
             )
             .apply {
-                if (isActive) {
-                    fastState.artist?.takeIf(String::isNotBlank)?.let(::setArtist)
-                }
+                (if (isActive) fastState.artist else null)
+                    ?.takeIf(String::isNotBlank)
+                    ?.let(::setArtist)
+                    ?: restoredMetadata?.artist
+                        ?.trim()
+                        ?.takeIf(String::isNotBlank)
+                        ?.let(::setArtist)
+                restoredMetadata?.album?.takeIf(String::isNotBlank)?.let(::setAlbumTitle)
+                restoredMetadata?.durationMs?.let(::setDurationMs)
+                restoredMetadata?.albumId
+                    ?.takeIf { it >= 0L }
+                    ?.let { albumId ->
+                        setArtworkUri(
+                            ContentUris.withAppendedId(
+                                Uri.parse("content://media/external/audio/albumart"),
+                                albumId,
+                            ),
+                        )
+                    }
+                ArtworkCache.embeddedArtworkData(this@PlaybackService, uri)
+                    ?.let(::setArtworkData)
                 fastState.resumeGroupId?.takeIf(String::isNotBlank)?.let { groupId ->
                     setExtras(Bundle().apply {
                         putString(EXTRA_RESUME_GROUP_ID, groupId)
@@ -861,6 +924,80 @@ class PlaybackService : MediaSessionService() {
             .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    private fun readRestoredTrackMetadata(uri: Uri): RestoredTrackMetadata? {
+        if (uri.scheme != "content") return null
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.ALBUM_ID,
+                    MediaStore.Audio.Media.DURATION,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                fun string(column: String): String? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0) cursor.getString(index) else null
+                }
+                fun long(column: String): Long? {
+                    val index = cursor.getColumnIndex(column)
+                    return if (index >= 0) cursor.getLong(index) else null
+                }
+                RestoredTrackMetadata(
+                    title = string(MediaStore.Audio.Media.TITLE),
+                    displayName = string(MediaStore.Audio.Media.DISPLAY_NAME),
+                    artist = string(MediaStore.Audio.Media.ARTIST),
+                    album = string(MediaStore.Audio.Media.ALBUM),
+                    albumId = long(MediaStore.Audio.Media.ALBUM_ID),
+                    durationMs = long(MediaStore.Audio.Media.DURATION),
+                )
+            }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to restore MediaStore metadata for $uri.", exception)
+            null
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        if (uri.scheme != "content") return null
+        return try {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+            }
+        } catch (exception: RuntimeException) {
+            Log.w(TAG, "Unable to read the display name for $uri.", exception)
+            null
+        }
+    }
+
+    private fun mediaStoreRowId(uri: Uri): String? {
+        val segments = uri.pathSegments
+        if (
+            uri.scheme != "content" ||
+            uri.authority != "media" ||
+            segments.size < 4 ||
+            segments[1] != "audio" ||
+            segments[2] != "media"
+        ) {
+            return null
+        }
+        return segments.lastOrNull()?.toLongOrNull()?.toString()
     }
 
     private fun mediaItemId(mediaItem: MediaItem?): String {

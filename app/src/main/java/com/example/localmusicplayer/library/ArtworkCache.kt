@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +81,25 @@ object ArtworkCache {
             } catch (exception: Exception) {
                 android.util.Log.w(TAG, "Unable to preload artwork for $uri.", exception)
             }
+        }
+    }
+
+    fun embeddedArtworkData(context: Context, uri: Uri): ByteArray? {
+        val source = embeddedPicture(context.applicationContext, uri) ?: return null
+        return encodeArtworkData(source)
+    }
+
+    fun encodeArtworkData(source: ByteArray): ByteArray? {
+        val bitmap = decodeBytes(source, NOW_PLAYING_MAX_DIMENSION) ?: return null
+        return try {
+            ByteArrayOutputStream().use { output ->
+                val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                val quality = if (format == Bitmap.CompressFormat.JPEG) 90 else 100
+                if (!bitmap.compress(format, quality, output)) return null
+                output.toByteArray()
+            }
+        } finally {
+            bitmap.recycle()
         }
     }
 

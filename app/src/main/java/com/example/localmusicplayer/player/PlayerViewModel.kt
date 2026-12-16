@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -34,6 +35,7 @@ import com.example.localmusicplayer.library.LocalPlaylist
 import com.example.localmusicplayer.library.MusicRepository
 import com.example.localmusicplayer.library.MusicTrack
 import com.example.localmusicplayer.library.TrimOutputFormat
+import com.example.localmusicplayer.library.isNumericMediaStoreId
 import com.example.localmusicplayer.playback.PlaybackService
 import com.example.localmusicplayer.playback.PlaybackStateStore
 import com.example.localmusicplayer.settings.AppSettings
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
@@ -592,24 +595,29 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun externalMediaItem(uri: Uri): MediaItem {
-        val fallbackTitle = uri.lastPathSegment
-            ?.substringAfterLast('/')
-            ?.substringBeforeLast('.')
-            ?.takeIf(String::isNotBlank)
-            ?: "Audio file"
+        val fallbackTitle = fallbackTitle(uri)
+        val mediaStoreId = mediaStoreRowId(uri)
         var title = fallbackTitle
         var artist: String? = null
         var album: String? = null
+        var artworkData: ByteArray? = null
+        var durationMs: Long? = null
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(getApplication(), uri)
             title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                ?.takeIf(String::isNotBlank)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !isNumericMediaStoreId(it, mediaStoreId) }
                 ?: title
             artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.trim()
                 ?.takeIf(String::isNotBlank)
             album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                ?.trim()
                 ?.takeIf(String::isNotBlank)
+            artworkData = retriever.embeddedPicture?.let(ArtworkCache::encodeArtworkData)
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
         } catch (exception: RuntimeException) {
             Log.w(TAG, "Unable to read embedded metadata for $uri.", exception)
         } finally {
@@ -624,6 +632,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .apply {
                 artist?.let(::setArtist)
                 album?.let(::setAlbumTitle)
+                durationMs?.let(::setDurationMs)
+                artworkData?.let(::setArtworkData)
             }
             .build()
         return MediaItem.Builder()
@@ -631,6 +641,50 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    private fun fallbackTitle(uri: Uri): String {
+        val context = getApplication<Application>()
+        val displayName = if (uri.scheme == "content") {
+            try {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+                }
+            } catch (exception: RuntimeException) {
+                Log.w(TAG, "Unable to read the display name for $uri.", exception)
+                null
+            }
+        } else if (uri.scheme == "file") {
+            uri.path?.let(::File)?.name
+        } else {
+            null
+        }
+        return displayName
+            ?.substringBeforeLast('.', displayName)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?: "Audio file"
+    }
+
+    private fun mediaStoreRowId(uri: Uri): String? {
+        val segments = uri.pathSegments
+        if (
+            uri.scheme != "content" ||
+            uri.authority != "media" ||
+            segments.size < 4 ||
+            segments[1] != "audio" ||
+            segments[2] != "media"
+        ) {
+            return null
+        }
+        return segments.lastOrNull()?.toLongOrNull()?.toString()
     }
 
     private fun refreshPlayerState() {
@@ -779,8 +833,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             .setTitle(track.title)
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
+            .setDurationMs(track.durationMs)
             .setArtworkUri(track.artworkUri)
             .apply {
+                ArtworkCache.embeddedArtworkData(getApplication(), track.uri)
+                    ?.let(::setArtworkData)
                 resumeGroupId?.takeIf(String::isNotBlank)?.let { groupId ->
                     setExtras(Bundle().apply {
                         putString(PlaybackService.EXTRA_RESUME_GROUP_ID, groupId)
